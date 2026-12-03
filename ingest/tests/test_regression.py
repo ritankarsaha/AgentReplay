@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
+
 import app.routers.regression as regression_router
 from app.regression import InvalidStatusTransition
 
@@ -137,6 +139,45 @@ async def test_register_case_happy_path(client, monkeypatch):
     assert body["evidence_level"] == "native_structured"
 
 
+async def test_register_case_rejects_unknown_priority(client, monkeypatch):
+    await client.post(
+        "/v1/spans",
+        json={"project_id": TEST_PROJECT_ID, "spans": [_span(run_id="run-1")]},
+        headers=auth_headers(),
+    )
+
+    async def must_not_run(*args, **kwargs):
+        raise AssertionError("an invalid priority must be rejected before case creation")
+
+    monkeypatch.setattr(regression_router, "create_case_from_run", must_not_run)
+
+    resp = await client.post(
+        "/v1/regression-cases",
+        json={"run_id": "run-1", "entrypoint": "mod.path:fn", "priority": "p0"},
+        headers=auth_headers(),
+    )
+    assert resp.status_code == 400
+    assert "not a valid priority" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("priority", ["P0", "P1", "P2"])
+async def test_register_case_accepts_supported_priorities(client, monkeypatch, priority):
+    await client.post(
+        "/v1/spans",
+        json={"project_id": TEST_PROJECT_ID, "spans": [_span(run_id="run-1")]},
+        headers=auth_headers(),
+    )
+    monkeypatch.setattr(regression_router, "create_case_from_run", _persist_fake_case)
+
+    resp = await client.post(
+        "/v1/regression-cases",
+        json={"run_id": "run-1", "entrypoint": "mod.path:fn", "priority": priority},
+        headers=auth_headers(),
+    )
+    assert resp.status_code == 201
+    assert resp.json()["priority"] == priority
+
+
 # --- POST /v1/regression-cases/capture-production ----------------------------
 
 
@@ -170,6 +211,30 @@ async def test_capture_production_malformed_entrypoint(client):
         headers=auth_headers(),
     )
     assert resp.status_code == 400
+
+
+async def test_capture_production_rejects_unknown_priority(client):
+    resp = await client.post(
+        "/v1/regression-cases/capture-production",
+        json={"entrypoint": "mod.path:fn", "priority": "P3"},
+        headers=auth_headers(),
+    )
+    assert resp.status_code == 400
+    assert "not a valid priority" in resp.json()["detail"]
+
+    resp = await client.get("/v1/regression-cases", headers=auth_headers())
+    assert resp.json() == {"cases": []}
+
+
+@pytest.mark.parametrize("priority", ["P0", "P1", "P2"])
+async def test_capture_production_accepts_supported_priorities(client, priority):
+    resp = await client.post(
+        "/v1/regression-cases/capture-production",
+        json={"entrypoint": "mod.path:fn", "priority": priority},
+        headers=auth_headers(),
+    )
+    assert resp.status_code == 201
+    assert resp.json()["priority"] == priority
 
 
 # --- GET /v1/regression-cases -------------------------------------------------

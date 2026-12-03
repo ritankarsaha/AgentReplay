@@ -170,6 +170,9 @@ curl -X PATCH "$AGENTREPLAY_ENDPOINT/v1/regression-cases/<case_id>" \
   -d '{"status": "active"}'
 ```
 
+`priority` must be `P0`, `P1` (the default) or `P2`; any other value is rejected
+with a 400.
+
 (`$AGENTREPLAY_ENDPOINT` is the API base URL; the default hosted one is
 `https://agentreplay-ingest.fly.dev`.) Then add the Action — see
 [.github/actions/agentreplay-gate/README.md](.github/actions/agentreplay-gate/README.md).
