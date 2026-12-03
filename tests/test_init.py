@@ -4,6 +4,7 @@ import agentreplay
 from agentreplay import _state
 from agentreplay.config import DEFAULT_ENDPOINT
 from agentreplay.exceptions import ConfigurationError
+from agentreplay.exporter import DEFAULT_FLUSH_INTERVAL, DEFAULT_MAX_BATCH_SIZE
 
 ENV_VARS = (
     "AGENTREPLAY_API_KEY",
@@ -179,3 +180,83 @@ def test_init_does_not_require_project_id(monkeypatch):
     config = agentreplay.init(api_key="key-only")
     assert config.api_key == "key-only"
     assert config.project_id is None
+
+
+class _FakeExporter:
+    """Stand-in for BackgroundExporter (records start/shutdown calls, starts no thread)."""
+
+    def __init__(self, config, flush_interval, max_batch_size):
+        self.config = config
+        self.flush_interval = flush_interval
+        self.max_batch_size = max_batch_size
+        self.start_calls = 0
+        self.shutdown_calls = 0
+
+    def start(self):
+        self.start_calls += 1
+
+    def shutdown(self):
+        self.shutdown_calls += 1
+
+
+@pytest.fixture
+def fake_exporters(monkeypatch):
+    """Make init() build _FakeExporters; returns every one it builds, in order."""
+    built = []
+
+    def _build(*args, **kwargs):
+        exporter = _FakeExporter(*args, **kwargs)
+        built.append(exporter)
+        return exporter
+
+    monkeypatch.setattr(agentreplay, "BackgroundExporter", _build)
+    return built
+
+
+@pytest.mark.parametrize(
+    "settings, expected",
+    [
+        pytest.param({}, (DEFAULT_FLUSH_INTERVAL, DEFAULT_MAX_BATCH_SIZE), id="defaults"),
+        pytest.param({"flush_interval": 0.25, "max_batch_size": 1}, (0.25, 1), id="custom"),
+        pytest.param({"flush_interval": 60, "max_batch_size": 500}, (60, 500), id="int-interval"),
+    ],
+)
+def test_init_accepts_valid_exporter_settings(fake_exporters, settings, expected):
+    agentreplay.init(api_key="key", **settings)
+
+    (exporter,) = fake_exporters
+    assert (exporter.flush_interval, exporter.max_batch_size) == expected
+    assert exporter.start_calls == 1
+    assert _state.get_exporter() is exporter
+
+
+@pytest.mark.parametrize(
+    "setting, value",
+    [
+        ("flush_interval", 0),
+        ("flush_interval", -0.5),
+        ("flush_interval", float("nan")),
+        ("flush_interval", float("inf")),
+        ("flush_interval", float("-inf")),
+        ("flush_interval", "5"),
+        ("flush_interval", True),
+        ("max_batch_size", 0),
+        ("max_batch_size", -1),
+        ("max_batch_size", 1.5),
+        ("max_batch_size", "100"),
+        ("max_batch_size", True),
+    ],
+)
+def test_reinit_with_invalid_setting_keeps_previous_exporter(fake_exporters, setting, value):
+    config = agentreplay.init(api_key="key1")
+    run_id = agentreplay.get_run_id()
+    (exporter,) = fake_exporters
+
+    with pytest.raises(ConfigurationError, match=setting):
+        agentreplay.init(api_key="key2", **{setting: value})
+
+    assert agentreplay.get_config() is config
+    assert agentreplay.get_run_id() == run_id
+    assert _state.get_exporter() is exporter
+    assert exporter.shutdown_calls == 0
+    assert fake_exporters == [exporter]
