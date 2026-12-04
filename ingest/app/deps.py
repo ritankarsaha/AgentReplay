@@ -11,6 +11,7 @@ from . import crud
 from .config import Settings, get_settings
 from .db import get_db
 from .models import Project
+from .observability import bind
 
 
 def _bearer(authorization: Optional[str]) -> str:
@@ -85,9 +86,11 @@ async def get_current_project(
         )
         if project is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Project not found")
+        bind(project_id=project.id)
         return project
 
     project = await crud.get_project_by_api_key(db, token)
     if project is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid API key")
+    bind(project_id=project.id)
     return project

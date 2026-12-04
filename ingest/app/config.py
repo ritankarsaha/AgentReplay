@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Celery's own default; kept explicit so settings, producer and worker agree.
+DEFAULT_QUEUE_NAME = "celery"
 DEFAULT_DATABASE_URL = "postgresql+asyncpg://agentreplay:agentreplay@localhost:5432/agentreplay"
 DEFAULT_REDIS_URL = "redis://localhost:6379/0"
 DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-6"
@@ -85,6 +88,50 @@ class Settings(BaseSettings):
     assertion_spec_nim_api_key: Optional[str] = None
     assertion_spec_nim_model: str = DEFAULT_ASSERTION_SPEC_NIM_MODEL
     assertion_spec_meta_api_key: Optional[str] = None
+
+    # --- Observability (docs/observability.md is the contract) --------------
+    # Bearer token for `GET /metrics`. Unset/empty = the endpoint does not
+    # exist (404), so a default deploy never exposes metrics by accident.
+    metrics_token: Optional[str] = None
+
+    # "json" (one allowlisted-field object per line; production) or "text"
+    # (human-readable; local dev). Never changes WHICH fields are logged.
+    log_format: Literal["json", "text"] = "json"
+    log_level: str = "INFO"
+
+    # Celery queue the classifier tasks are routed to; also the Redis list the
+    # queue-depth gauge measures. Wired into `celery_app` so the two can't drift.
+    queue_name: str = DEFAULT_QUEUE_NAME
+
+    # Per-dependency budget for `/readyz` (DB `SELECT 1`, Redis `PING`). Must
+    # stay under the Fly http check's 5s timeout, hence the upper bound.
+    readiness_timeout_s: float = Field(default=2.0, gt=0, le=4.0)
+
+    # How long a sampled queue depth is reused, so scrapes can't hammer Redis.
+    queue_depth_cache_s: float = Field(default=5.0, ge=0, le=60.0)
+
+    @field_validator("metrics_token", mode="before")
+    @classmethod
+    def _blank_token_is_unset(cls, value: object) -> object:
+        # `.env.example` ships `METRICS_TOKEN=` (empty string); treat that and
+        # whitespace as "not configured" instead of an empty bearer secret.
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _normalise_log_level(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        level = value.strip().upper()
+        if level not in {"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"}:
+            raise ValueError(f"log_level must be one of CRITICAL/ERROR/WARNING/INFO/DEBUG, got {value!r}")
+        return level
+
+    @property
+    def metrics_enabled(self) -> bool:
+        return self.metrics_token is not None
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -10,6 +10,7 @@ from . import models
 from .config import get_settings
 from .db import Base, engine
 from .limits import BodySizeLimitMiddleware
+from .observability import RequestContextMiddleware, configure_logging
 from .routers import account, activity, auth_events, evidence, govern, regression, runs, spans, usage
 
 
@@ -27,6 +28,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="AgentReplay Ingest API", version="0.1.0", lifespan=lifespan)
 
     settings = get_settings()
+    configure_logging(settings.log_format, settings.log_level)
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_bytes)
     app.add_middleware(
         CORSMiddleware,
@@ -34,7 +36,11 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Request-ID"],
     )
+    # Added last => outermost: every response (incl. 413/429/CORS preflight and
+    # unhandled-exception 500s) gets a request id and exactly one access-log line.
+    app.add_middleware(RequestContextMiddleware)
 
     app.include_router(account.router)
     app.include_router(spans.router)

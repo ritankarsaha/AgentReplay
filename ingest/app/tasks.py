@@ -10,11 +10,16 @@ async-SQLAlchemy adapter, plus `enqueue_classification()` — the one function
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 
 from .celery_app import celery_app
 from .classifier import classify_run_async
 from .config import get_settings
 from .db import make_engine, make_session_factory
+from .observability import error_location, log_context
+
+logger = logging.getLogger("agentreplay.ingest.tasks")
 
 
 async def _run(run_id: str) -> None:
@@ -43,7 +48,26 @@ async def _run(run_id: str) -> None:
 
 @celery_app.task(name="agentreplay.classify_run")
 def classify_run_task(run_id: str) -> None:
-    asyncio.run(_run(run_id))
+    # Bind ids once; every record emitted while classifying carries them.
+    with log_context(task="agentreplay.classify_run", run_id=run_id):
+        started = time.perf_counter()
+        logger.info("task_started")
+        try:
+            asyncio.run(_run(run_id))
+        except Exception as exc:
+            logger.error(
+                "task_failed",
+                extra={
+                    "error_type": type(exc).__name__,
+                    "error_location": error_location(exc),
+                    "duration_ms": round((time.perf_counter() - started) * 1000.0, 2),
+                },
+            )
+            raise
+        logger.info(
+            "task_finished",
+            extra={"duration_ms": round((time.perf_counter() - started) * 1000.0, 2)},
+        )
 
 
 def enqueue_classification(run_id: str) -> None:

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional, Sequence
@@ -27,8 +28,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import crud
 from .config import Settings
+from .errors import safe_error
 from .mast import MAST_CATEGORY_KEYS, render_taxonomy_for_prompt
 from .models import Run, SpanModel
+from .observability import error_location
+
+logger = logging.getLogger("agentreplay.ingest.classifier")
 
 CLASSIFY_TOOL_NAME = "classify_failure"
 CLASSIFIABLE_STATUSES = ("failure", "halted")
@@ -294,8 +299,18 @@ async def classify_run_async(
         result = await asyncio.to_thread(classify_fn, trace_summary, settings)
     except Exception as exc:
         run.classification_status = "error"
+        # Class name only in logs; the stored message is bounded + single-line
+        # (it is shown to the owning project in the viewer).
+        logger.warning(
+            "classification_failed",
+            extra={
+                "run_id": run_id,
+                "error_type": type(exc).__name__,
+                "error_location": error_location(exc),
+            },
+        )
         run.diagnosis = {
-            "error": str(exc),
+            "error": safe_error(exc),
             "backend": settings.classifier_backend,
             "attempted_at": datetime.now(timezone.utc).isoformat(),
         }

@@ -21,6 +21,7 @@ dependencies = [
     "anthropic>=0.40",
     "openai>=1.40",
     "cryptography>=42",
+    "prometheus-client>=0.20",
 ]
 
 [project.optional-dependencies]
