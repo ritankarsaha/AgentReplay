@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 import uuid
@@ -109,6 +110,10 @@ def init(
     in batches of `max_batch_size`). Call agentreplay.flush() to force an
     immediate export, or agentreplay.shutdown() to stop the background
     thread and flush what remains (also run automatically at interpreter exit).
+
+    `flush_interval` must be a finite number greater than 0 and `max_batch_size`
+    a positive integer; anything else raises `ConfigurationError` before any SDK
+    state changes, so a running exporter is left untouched.
     """
     if _state.init_suppressed():
         enabled = False  # replay / regression-test run: never record, never need credentials
@@ -129,6 +134,23 @@ def init(
     resolved_run_window = (run_window or os.environ.get("AGENTREPLAY_RUN_WINDOW") or "").strip().lower() or None
     if resolved_run_window not in (None, "hour"):
         raise ConfigurationError("run_window must be None or 'hour'")
+    if (
+        isinstance(flush_interval, bool)
+        or not isinstance(flush_interval, (int, float))
+        or not math.isfinite(flush_interval)
+        or flush_interval <= 0
+    ):
+        raise ConfigurationError(
+            f"flush_interval must be a finite number greater than 0, got {flush_interval!r}"
+        )
+    if (
+        isinstance(max_batch_size, bool)
+        or not isinstance(max_batch_size, int)
+        or max_batch_size <= 0
+    ):
+        raise ConfigurationError(
+            f"max_batch_size must be a positive integer, got {max_batch_size!r}"
+        )
 
     if enabled and not resolved_api_key:
         raise ConfigurationError(
