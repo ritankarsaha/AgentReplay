@@ -16,8 +16,8 @@ from .span import Span
 
 DEFAULT_FLUSH_INTERVAL = 5.0  # seconds
 DEFAULT_MAX_BATCH_SIZE = 100
-
 MAX_SPAN_BYTES = 1_000_000
+DEFAULT_MAX_BODY_SIZE_BYTES = 5_000_000
 
 SPANS_PATH = "/v1/spans"
 
@@ -29,12 +29,9 @@ def _build_client(config: Config) -> httpx.Client:
 def validate_exporter_config(
     flush_interval: float = DEFAULT_FLUSH_INTERVAL,
     max_batch_size: int = DEFAULT_MAX_BATCH_SIZE,
+    max_body_size_bytes: int = DEFAULT_MAX_BODY_SIZE_BYTES,
 ) -> None:
-    """Validate exporter timing and batching settings before creating an exporter.
-
-    Raises ConfigurationError if `max_batch_size` is not a positive integer or
-    `flush_interval` is not a finite positive number.
-    """
+    """Validate exporter timing and batching settings before creating an exporter."""
     if (
         isinstance(max_batch_size, bool)
         or not isinstance(max_batch_size, int)
@@ -52,10 +49,31 @@ def validate_exporter_config(
         raise ConfigurationError(
             f"flush_interval must be a finite positive number (> 0), got {flush_interval!r}"
         )
+    if (
+        isinstance(max_body_size_bytes, bool)
+        or not isinstance(max_body_size_bytes, int)
+        or max_body_size_bytes < 1
+    ):
+        raise ConfigurationError(
+            "max_body_size_bytes must be a positive integer (>= 1), "
+            f"got {max_body_size_bytes!r}"
+        )
+
+
+def _build_request_body(config: Config, spans: List[Span]) -> bytes:
+    """Serialize the complete request, including its envelope, to UTF-8 bytes."""
+    body_dict = {
+        "agent_version": config.agent_version,
+        "framework": config.framework,
+        "spans": [span.to_dict() for span in spans],
+    }
+    if config.project_id:
+        body_dict["project_id"] = config.project_id
+    return json.dumps(body_dict, default=str).encode("utf-8")
 
 
 class BackgroundExporter:
-    """Drains the SpanCollector and POSTs batches to the ingest API on a timer.
+    """Drains the SpanCollector and POSTs size-limited batches to the ingest API.
 
     Best-effort: a batch that fails to send (network error or 4xx/5xx) is
     logged to stderr and dropped — there is no on-disk retry queue in v1.
@@ -68,12 +86,18 @@ class BackgroundExporter:
         flush_interval: float = DEFAULT_FLUSH_INTERVAL,
         max_batch_size: int = DEFAULT_MAX_BATCH_SIZE,
         client: Optional[httpx.Client] = None,
+        max_body_size_bytes: int = DEFAULT_MAX_BODY_SIZE_BYTES,
     ) -> None:
-        validate_exporter_config(flush_interval=flush_interval, max_batch_size=max_batch_size)
+        validate_exporter_config(
+            flush_interval=flush_interval,
+            max_batch_size=max_batch_size,
+            max_body_size_bytes=max_body_size_bytes,
+        )
         self._config = config
         self._collector = collector or get_collector()
         self._flush_interval = flush_interval
         self._max_batch_size = max_batch_size
+        self._max_body_size_bytes = max_body_size_bytes
         self._client = client or _build_client(config)
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -93,17 +117,56 @@ class BackgroundExporter:
             self.flush()
 
     def flush(self) -> None:
-        """Drain and send everything currently buffered, in batches."""
+        """Drain buffered spans and send batches within the encoded body-size limit."""
         while True:
-            batch = self._collector.drain(self._max_batch_size)
-            if not batch:
+            spans = self._collector.drain(self._max_batch_size)
+            if not spans:
                 return
-            self._send_batch(batch)
-            if len(batch) < self._max_batch_size:
+
+            batch: List[Span] = []
+            for span in spans:
+                span_size = len(
+                    json.dumps(span.to_dict(), default=str).encode("utf-8")
+                )
+                if span_size > MAX_SPAN_BYTES:
+                    print(
+                        f"agentreplay: dropping oversized span {span.id} "
+                        f"({span_size} bytes > {MAX_SPAN_BYTES})",
+                        file=sys.stderr,
+                    )
+                    continue
+
+                candidate = batch + [span]
+                candidate_body = _build_request_body(self._config, candidate)
+                if len(candidate_body) <= self._max_body_size_bytes:
+                    batch.append(span)
+                    continue
+
+                # Send the current batch before considering this span alone.
+                if batch:
+                    self._send_batch(batch)
+                    batch = []
+
+                single_body = _build_request_body(self._config, [span])
+                if len(single_body) > self._max_body_size_bytes:
+                    print(
+                        f"agentreplay: dropping span {span.id}; its request body "
+                        f"({len(single_body)} bytes) exceeds the "
+                        f"{self._max_body_size_bytes}-byte limit",
+                        file=sys.stderr,
+                    )
+                    continue
+
+                batch.append(span)
+
+            if batch:
+                self._send_batch(batch)
+
+            if len(spans) < self._max_batch_size:
                 return
 
     def shutdown(self) -> None:
-        """Stop the background thread (if running), flush remaining spans, close the client."""
+        """Stop the background thread, flush remaining spans, and close the client."""
         if self._thread is not None:
             self._stop_event.set()
             self._thread.join(timeout=self._flush_interval + 1.0)
@@ -113,10 +176,13 @@ class BackgroundExporter:
         self._client.close()
 
     def _send_batch(self, spans: List[Span]) -> None:
+        if not spans:
+            return
+
         payload_spans = []
         for span in spans:
             data = span.to_dict()
-            size = len(json.dumps(data, default=str))
+            size = len(json.dumps(data, default=str).encode("utf-8"))
             if size > MAX_SPAN_BYTES:
                 print(
                     f"agentreplay: dropping oversized span {span.id} "
@@ -124,21 +190,20 @@ class BackgroundExporter:
                     file=sys.stderr,
                 )
                 continue
-            payload_spans.append(data)
+            payload_spans.append(span)
 
         if not payload_spans:
             return
 
-        body_dict = {
-            "agent_version": self._config.agent_version,
-            "framework": self._config.framework,
-            "spans": payload_spans,
-        }
-        if self._config.project_id:
-            # Optional: the API key already identifies the project; if sent,
-            # the server rejects a mismatch (catches a mis-pasted key early).
-            body_dict["project_id"] = self._config.project_id
-        body = json.dumps(body_dict, default=str).encode("utf-8")
+        body = _build_request_body(self._config, payload_spans)
+        # Final guard: never send a request that exceeds the configured limit.
+        if len(body) > self._max_body_size_bytes:
+            print(
+                f"agentreplay: refusing to send request ({len(body)} bytes) "
+                f"above the {self._max_body_size_bytes}-byte limit",
+                file=sys.stderr,
+            )
+            return
 
         try:
             response = self._client.post(
