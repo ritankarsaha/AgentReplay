@@ -7,6 +7,8 @@ All notable changes are documented here. Format based on
 ## [Unreleased]
 
 ### Added
+- Server-side trust score recomputation in the ingest API on span batches carrying an
+  `agentreplay.fail`/`agentreplay.halt` signal and on result uploads for active regression cases.
 - Redaction v2: free-text PII/secret detectors (email, phone, Luhn-checked card numbers,
   API-key shapes, JWTs, mod-97 IBANs), named profiles (`off`, `standard`, `strict`) with
   custom regex/callable rules, deterministic reversible-within-run tokenization, and

@@ -13,6 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # just ingest/'s own code.
 COPY pyproject.toml LICENSE NOTICE README.md ./
 COPY agentreplay ./agentreplay
+COPY controlplane ./controlplane
 RUN pip install --no-cache-dir .
 
 COPY ingest/pyproject.toml ./ingest/pyproject.toml

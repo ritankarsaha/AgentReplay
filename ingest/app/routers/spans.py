@@ -13,6 +13,7 @@ from ..models import Project
 from ..security import rate_limiter
 from ..schemas import IngestResponse, SpanBatchIn
 from ..tasks import enqueue_classification
+from ..trust import recompute_agent_trust
 
 router = APIRouter(tags=["spans"])
 
@@ -31,7 +32,8 @@ async def ingest_spans(
     enqueued for classification (chunk 3.6) — skipped if the classifier
     backend has no API key configured (the normal local-dev state today,
     see PROGRESS.md Blockers), so ingestion never fails or stalls on a
-    missing key.
+    missing key. Runs with a fail or halt signal in this batch also recompute
+    trust scores inline for their registered agents.
     """
     settings = get_settings()
     if len(batch.spans) > settings.max_spans_per_batch:
@@ -51,7 +53,7 @@ async def ingest_spans(
         )
 
     try:
-        accepted, failed_run_ids = await crud.ingest_batch(
+        accepted, failed_run_ids, trust_triggers = await crud.ingest_batch(
             db,
             project_id=project.id,
             spans=batch.spans,
@@ -60,6 +62,9 @@ async def ingest_spans(
         )
     except crud.ForeignRunError:
         raise HTTPException(status.HTTP_409_CONFLICT, "run_id belongs to a different project")
+
+    for agent_id, trigger_run_id in trust_triggers.items():
+        await recompute_agent_trust(db, project_id=project.id, agent_id=agent_id, trigger_run_id=trigger_run_id)
 
     if failed_run_ids and get_settings().classifier_configured:
         for run_id in failed_run_ids:
