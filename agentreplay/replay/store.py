@@ -7,6 +7,10 @@ that call site's recorded calls: fingerprint match first, falling back to
 the next not-yet-consumed call in original recorded order. No match at all
 means the call site is exhausted (or was never recorded) — the caller
 (`client.py`) turns that into a `ReplayDivergence`.
+
+Strict mode (opt-in, `RecordedRun(..., strict=True)`) skips the fallback:
+only an exact fingerprint match is served, so a changed request diverges
+instead of silently receiving an old recorded response.
 """
 
 from __future__ import annotations
@@ -37,7 +41,9 @@ class CallSiteQueue:
     def __init__(self, calls: List[RecordedCall]) -> None:
         self._calls = calls
 
-    def resolve(self, request_fingerprint: str) -> Optional[RecordedCall]:
+    def resolve(
+        self, request_fingerprint: str, strict: bool = False
+    ) -> Optional[RecordedCall]:
         # 1. Fingerprint match among not-yet-consumed calls, anywhere in the
         #    queue (a retried/repeated call later in the trace should still
         #    match its own content, not just the next position).
@@ -45,12 +51,25 @@ class CallSiteQueue:
             if not call.consumed and call.fingerprint == request_fingerprint:
                 call.consumed = True
                 return call
+        # Strict mode: a changed request must diverge, never inherit an old response.
+        if strict:
+            return None
         # 2. Fall back to the next not-yet-consumed call in recorded order.
         for call in self._calls:
             if not call.consumed:
                 call.consumed = True
                 return call
         return None
+
+    def next_request(self) -> Optional[dict]:
+        """The `input` of the next not-yet-consumed call (what replay expected here).
+
+        Falls back to the last recorded request when every call is consumed.
+        """
+        for call in self._calls:
+            if not call.consumed:
+                return call.input
+        return self.last_request()
 
     def __len__(self) -> int:
         return len(self._calls)
@@ -94,9 +113,15 @@ class RecordedRun:
     `spans` list (see `agentreplay/replay/client.py: ReplaySession`) — the
     two types' call-site names share no namespace collision risk since
     they're indexed in entirely separate `RecordedRun` instances.
+
+    `strict=True` makes matching fingerprint-only: no fallback to the next
+    recorded call when the request has changed.
     """
 
-    def __init__(self, spans: List[Any], span_type: str = "llm") -> None:
+    def __init__(
+        self, spans: List[Any], span_type: str = "llm", strict: bool = False
+    ) -> None:
+        self.strict = strict
         coerced = [_coerce_span(raw) for raw in spans]
         matching_spans = [s for s in coerced if s.get("type") == span_type]
         # `started_at` is an ISO-8601 string (Span.to_dict()) so lexical sort
@@ -129,7 +154,7 @@ class RecordedRun:
         if queue is None:
             return None
         fingerprint = compute_fingerprint(request_payload)
-        return queue.resolve(fingerprint)
+        return queue.resolve(fingerprint, strict=self.strict)
 
     def call_site_total(self, call_site: str) -> int:
         queue = self._queues.get(call_site)
@@ -140,13 +165,16 @@ class RecordedRun:
         queue = self._queues.get(call_site)
         return queue.last_request() if queue is not None else None
 
+    def next_request(self, call_site: str) -> Optional[dict]:
+        """The request replay expected next at `call_site`, or `None` if never recorded."""
+        queue = self._queues.get(call_site)
+        return queue.next_request() if queue is not None else None
+
     def remaining_count(self) -> int:
         return sum(queue.remaining() for queue in self._queues.values())
 
     def consumed_count(self) -> int:
-
         return sum(queue.consumed_count() for queue in self._queues.values())
 
     def called_sites(self) -> Set[str]:
-
         return {name for name, queue in self._queues.items() if queue.any_consumed()}
