@@ -12,11 +12,27 @@ from .identity import (
     sign_manifest,
     verify_manifest,
 )
+from .advisory import (
+    ADVISORY_SPAN_NAME,
+    ADVISORY_SPAN_TYPE,
+    AdvisoryDetector,
+    AdvisoryFinding,
+    AdvisoryRegistry,
+    ProceedAfterFailedTool,
+    RepeatedToolCall,
+    SpendNearCap,
+    ToolCallBurst,
+)
 from .monitor import Monitor
 from .policy import ScopeGuard, ToolBinding
 from .trust import TrustResult, compute_trust
 
 __all__ = [
+    "ADVISORY_SPAN_NAME",
+    "ADVISORY_SPAN_TYPE",
+    "AdvisoryDetector",
+    "AdvisoryFinding",
+    "AdvisoryRegistry",
     "InvalidManifest",
     "InvalidSignature",
     "KeyPair",
@@ -24,7 +40,11 @@ __all__ = [
     "ManifestExpired",
     "ManifestNotYetValid",
     "Monitor",
+    "ProceedAfterFailedTool",
+    "RepeatedToolCall",
     "ScopeGuard",
+    "SpendNearCap",
+    "ToolCallBurst",
     "ScopeManifest",
     "ToolBinding",
     "TrustResult",

@@ -35,13 +35,13 @@ agentreplay = "agentreplay.cli:main"
 [project.optional-dependencies]
 anthropic = ["anthropic>=0.40"]
 openai = ["openai>=1.40"]
-langgraph = ["langchain-core>=0.3", "langgraph>=0.2"]
-langchain = ["langchain-core>=0.3"]
+langgraph = ["langchain-core>=0.3,<2.0", "langgraph>=0.2,<2.0"]
+langchain = ["langchain-core>=0.3,<2.0"]
 crewai = ["crewai>=0.80"]
 litellm = ["litellm>=1.40"]
 openai-agents = ["openai>=1.40", "openai-agents>=0.1"]
 controlplane = ["cryptography>=42"]
-dev = ["pytest>=7.0", "pytest-asyncio>=0.23", "anthropic>=0.40", "openai>=1.40", "python-dotenv>=1.0", "langchain-core>=0.3", "langgraph>=0.2", "cryptography>=42"]
+dev = ["pytest>=7.0", "pytest-asyncio>=0.23", "anthropic>=0.40", "openai>=1.40", "python-dotenv>=1.0", "langchain-core>=0.3,<2.0", "langgraph>=0.2,<2.0", "cryptography>=42"]
 
 # Client-side governance (identity, signed manifests, enforcement, `govern()`) ships with
 # the SDK; the demo world, incident pipeline, scripts and tests stay in the repo only.

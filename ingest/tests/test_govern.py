@@ -137,6 +137,36 @@ async def test_halt_alert_marks_run_halted_and_opens_incident(client):
     assert (await client.get("/v1/incidents?status=open", headers=h)).json() == []
 
 
+async def test_advisory_alert_span_is_stored_without_halting_the_run(client):
+    from app.crud import ADVISORY_SPAN_NAME
+
+    h = auth_headers()
+    advisory_id = str(uuid.uuid4())
+    batch = [
+        _span("run-adv", "policy", "search_flights", output={"decision": "allow"}),
+        _span(
+            "run-adv",
+            "alert",
+            ADVISORY_SPAN_NAME,
+            span_id=advisory_id,
+            input_={
+                "advisory": True,
+                "enforced": False,
+                "detector": "repeated_tool_call",
+                "confidence": 0.6,
+                "evidence": {"span_ids": ["s1"], "numbers": {"occurrences": 3}},
+            },
+        ),
+    ]
+    assert (await client.post("/v1/spans", json={"spans": batch}, headers=h)).status_code == 202
+
+    run = (await client.get("/v1/runs/run-adv", headers=h)).json()
+    assert run["status"] == "ok"  # not "halted"
+    assert (await client.get("/v1/incidents", headers=h)).json() == []
+    # The span itself is still stored as evidence.
+    assert any(span["id"] == advisory_id and span["name"] == ADVISORY_SPAN_NAME for span in run["spans"])
+
+
 async def test_spend_gate_alert_maps_to_spend_breach_and_unknown_agent_is_nullable(client):
     h = auth_headers()
     batch = [

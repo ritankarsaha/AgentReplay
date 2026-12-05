@@ -1,22 +1,14 @@
 name: CI
-
-# Security model: PRs use `pull_request` (never `pull_request_target`), so fork
-# PRs get a read-only token and NO secrets. Repo setting "Require approval for
-# all outside collaborators" (Settings -> Actions -> General) makes a maintainer
-# approve every fork run before it starts; see CONTRIBUTING.md.
 on:
   push:
     branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-
 permissions:
   contents: read
-
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
-
 jobs:
   sdk:
     name: SDK (py${{ matrix.python }})
@@ -37,9 +29,7 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - run: pip install -e ".[dev]"
-      # testpaths in pyproject.toml covers tests/ and controlplane/tests/.
       - run: pytest -q
-
   package:
     name: SDK package
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -55,7 +45,6 @@ jobs:
       - run: pip install build twine
       - run: python -m build
       - run: twine check dist/*
-      # What a user actually gets: install ONLY the wheel in a clean env and exercise the entry points.
       - name: Clean-install smoke test
         run: |
           python -m venv /tmp/clean
@@ -65,7 +54,6 @@ jobs:
           /tmp/clean/bin/agentreplay claude-code --help
           /tmp/clean/bin/pip install "$(ls $GITHUB_WORKSPACE/dist/*.whl)[controlplane]"
           /tmp/clean/bin/python -c "from controlplane.onboard import govern"
-
   frameworks:
     name: Framework adapters (CrewAI, LiteLLM, OpenAI Agents)
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -80,7 +68,32 @@ jobs:
           python-version: "3.12"
       - run: pip install -e ".[dev]" crewai litellm openai-agents
       - run: pytest -q tests/test_crewai_litellm.py tests/test_langchain_tools.py tests/test_e2e_bring_your_own_agent.py
-
+  langchain-matrix:
+    name: LangChain/LangGraph ${{ matrix.name }} (core ${{ matrix.core }}, langgraph ${{ matrix.lg }})
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: min
+            core: "0.3"
+            lg: "0.2"
+          - name: latest major
+            core: "1"
+            lg: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[dev]" "langchain-core==${{ matrix.core }}.*" "langgraph==${{ matrix.lg }}.*"
+      - run: pytest -q tests/test_langgraph_adapter.py tests/test_langchain_tools.py
   ingest:
     name: Ingest API (py${{ matrix.python }})
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -89,7 +102,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.12"] # 3.11 is the production image (ingest/Dockerfile)
+        python: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -101,11 +114,9 @@ jobs:
           cache-dependency-path: |
             pyproject.toml
             ingest/pyproject.toml
-      # Ingest tests import the SDK, so install both.
       - run: pip install . "./ingest[dev]"
       - run: pytest tests -q
         working-directory: ingest
-
   demo:
     name: Demo, cold start from the recording
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -122,10 +133,8 @@ jobs:
           cache-dependency-path: |
             pyproject.toml
             ingest/pyproject.toml
-      # Replay mode makes no network calls and needs no secrets or browser.
       - run: pip install -e ".[dev]" "./ingest[dev]"
       - run: python -m controlplane.scripts.rehearse --mode replay --runs 2 --quiet
-
   web:
     name: Web viewer
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -149,11 +158,10 @@ jobs:
       - run: npx eslint app components lib auth.ts
       - run: npm test
       - run: npm run build
-
   ci-ok:
     name: CI passed
     if: always()
-    needs: [sdk, package, frameworks, ingest, demo, web]
+    needs: [sdk, package, frameworks, langchain-matrix, ingest, demo, web]
     runs-on: ubuntu-24.04
     steps:
       - run: |
