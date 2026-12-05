@@ -7,7 +7,22 @@ import type { SpanOut, SpanType } from "@/lib/api";
 import { formatDuration } from "@/lib/format";
 import { computeTimeBounds } from "@/lib/span-timing";
 
-const SPAN_TYPES: SpanType[] = ["node", "llm", "tool", "checkpoint"];
+
+const SPAN_TYPES: SpanType[] = [
+  "llm",
+  "tool",
+  "node",
+  "checkpoint",
+  "policy",
+  "scope_violation",
+  "alert",
+  "message",
+  "data_read",
+  "decision",
+  "negotiation",
+  "screenshot",
+];
+
 
 function Stat({ icon, label, value }: { icon: ReactNode; label: string; value: ReactNode }) {
   return (
