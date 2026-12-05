@@ -10,6 +10,7 @@ import pytest
 import agentreplay
 from agentreplay.collector import SpanCollector
 from agentreplay.config import Config
+from agentreplay.exceptions import ConfigurationError
 from agentreplay import exporter as exporter_module
 from agentreplay.exporter import (
     MAX_SPAN_BYTES,
@@ -320,6 +321,45 @@ def test_exporter_omits_project_id_when_unset():
     assert "project_id" not in captured["body"]
 
 
+@pytest.mark.parametrize("bad_batch_size", [0, -1, False, True, 1.5])
+def test_exporter_rejects_invalid_max_batch_size_before_building_client(monkeypatch, bad_batch_size):
+    client_built = False
+
+    def _forbid_build_client(config):
+        nonlocal client_built
+        client_built = True
+        raise AssertionError("_build_client should not be called")
+
+    monkeypatch.setattr(exporter_module, "_build_client", _forbid_build_client)
+
+    config = Config(api_key="key", enabled=True)
+    with pytest.raises(ConfigurationError, match="max_batch_size"):
+        BackgroundExporter(config, max_batch_size=bad_batch_size)
+
+    assert client_built is False
+
+
+@pytest.mark.parametrize(
+    "bad_interval",
+    [0, 0.0, -0.0, -1, float("nan"), float("inf"), float("-inf"), False, True],
+)
+def test_exporter_rejects_invalid_flush_interval_before_building_client(monkeypatch, bad_interval):
+    client_built = False
+
+    def _forbid_build_client(config):
+        nonlocal client_built
+        client_built = True
+        raise AssertionError("_build_client should not be called")
+
+    monkeypatch.setattr(exporter_module, "_build_client", _forbid_build_client)
+
+    config = Config(api_key="key", enabled=True)
+    with pytest.raises(ConfigurationError, match="flush_interval"):
+        BackgroundExporter(config, flush_interval=bad_interval)
+
+    assert client_built is False
+
+
 
 def test_flush_splits_batches_by_encoded_request_body_size():
     transport = RecordingTransport()
@@ -333,11 +373,10 @@ def test_flush_splits_batches_by_encoded_request_body_size():
         collector.add(span)
 
     config = Config(api_key="key", project_id="proj", enabled=True)
-    single_body_sizes = [
+    one_span_limit = max(
         len(exporter_module._build_request_body(config, [span]))
         for span in spans
-    ]
-    limit = max(single_body_sizes)
+    )
     client = httpx.Client(
         base_url="http://agentreplay.test",
         transport=transport,
@@ -346,7 +385,7 @@ def test_flush_splits_batches_by_encoded_request_body_size():
         config,
         collector=collector,
         client=client,
-        max_body_size_bytes=limit,
+        max_body_size_bytes=one_span_limit,
     )
 
     exp.flush()
@@ -355,10 +394,10 @@ def test_flush_splits_batches_by_encoded_request_body_size():
     assert len(transport.requests) == 3
     sent_ids = []
     for request in transport.requests:
-        assert len(request.content) <= limit
+        assert len(request.content) <= one_span_limit
         body = json.loads(request.content)
-        sent_ids.extend(span["id"] for span in body["spans"])
         assert isinstance(body["spans"][0], dict)
+        sent_ids.extend(span["id"] for span in body["spans"])
     assert sent_ids == ["span-1", "span-2", "span-3"]
 
 
