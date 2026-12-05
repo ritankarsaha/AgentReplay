@@ -313,3 +313,49 @@ async def test_incidents_can_be_filtered_by_run(client):
     only = (await client.get("/v1/incidents?run_id=run-b", headers=h)).json()
     assert [i["run_id"] for i in only] == ["run-b"]
     assert (await client.get("/v1/incidents?run_id=nope", headers=h)).json() == []
+
+
+async def test_incident_summary_counts_beyond_list_limit_and_is_tenant_scoped(client):
+    assert (await client.get("/v1/incidents/summary")).status_code == 401
+    h = auth_headers()
+    other = auth_headers(OTHER_API_KEY)
+
+    assert (await client.get("/v1/incidents/summary", headers=h)).json() == {
+        "open_count": 0,
+        "latest_open_id": None,
+    }
+
+    batch = [
+        _span(f"run-open-{i:03d}", "alert", "agentreplay.halt", span_id=f"inc-{i:03d}", input_={"kind": "scope_violation"})
+        for i in range(205)
+    ]
+    batch.append(
+        _span("run-resolved", "alert", "agentreplay.halt", span_id="inc-resolved", input_={"kind": "scope_violation"})
+    )
+    assert (await client.post("/v1/spans", json={"spans": batch}, headers=h)).status_code == 202
+    assert (await client.post("/v1/incidents/inc-resolved/resolve", headers=h)).status_code == 200
+
+    assert (
+        await client.post(
+            "/v1/spans",
+            json={"spans": [_span("run-other", "alert", "agentreplay.halt", span_id="other-inc", input_={"kind": "scope_violation"})]},
+            headers=other,
+        )
+    ).status_code == 202
+
+    summary = (await client.get("/v1/incidents/summary", headers=h)).json()
+    assert summary["open_count"] == 205
+    assert summary["latest_open_id"] is not None
+    assert summary["latest_open_id"] != "inc-resolved"
+    assert summary["latest_open_id"].startswith("inc-")
+    assert (await client.get("/v1/incidents/summary", headers=other)).json() == {
+        "open_count": 1,
+        "latest_open_id": "other-inc",
+    }
+
+    first_latest = summary["latest_open_id"]
+    assert (await client.post(f"/v1/incidents/{first_latest}/resolve", headers=h)).status_code == 200
+    after = (await client.get("/v1/incidents/summary", headers=h)).json()
+    assert after["open_count"] == 204
+    assert after["latest_open_id"] is not None
+    assert after["latest_open_id"] != first_latest

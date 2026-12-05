@@ -2,7 +2,8 @@ import { BellRing } from "lucide-react";
 import Link from "next/link";
 
 import { AutoRefresh } from "@/components/auto-refresh";
-import { getIncidents } from "@/lib/control-plane";
+import { getOpenIncidentSummary, type IncidentSummaryOut } from "@/lib/control-plane";
+import { formatOpenIncidentsBanner } from "@/lib/open-incidents";
 import { getOptionalScope } from "@/lib/viewer";
 
 const POLL_MS = 8000;
@@ -11,24 +12,24 @@ export async function OpenIncidentsBanner() {
   const scope = await getOptionalScope();
   if (!scope) return null;
 
-  let open: Awaited<ReturnType<typeof getIncidents>> = [];
+  let summary: IncidentSummaryOut = { open_count: 0, latest_open_id: null };
   try {
-    open = await getIncidents(scope, { status: "open", limit: 100 });
+    summary = await getOpenIncidentSummary(scope);
   } catch (err) {
-    console.error("[banner] failed to load incidents:", err);
+    console.error("[banner] failed to load incident summary:", err);
   }
+
+  const banner = formatOpenIncidentsBanner(summary);
 
   return (
     <>
       <AutoRefresh intervalMs={POLL_MS} />
-      {open.length > 0 && (
+      {banner && (
         <div role="alert" className="border-b border-status-failure/40 bg-status-failure/10">
           <div className="mx-auto flex w-full max-w-6xl items-center gap-3 px-6 py-2 text-sm text-status-failure">
-            <BellRing className="size-4 shrink-0 animate-pulse" />
-            <span className="font-medium">
-              {open.length === 1 ? "1 open incident" : `${open.length} open incidents`}: an agent was halted.
-            </span>
-            <Link href={`/incidents/${open[0].id}`} className="ml-auto font-medium underline-offset-4 hover:underline">
+            <BellRing aria-hidden="true" className="size-4 shrink-0 animate-pulse" />
+            <span className="font-medium">{banner.label}</span>
+            <Link href={banner.href} className="ml-auto font-medium underline-offset-4 hover:underline">
               Review
             </Link>
           </div>

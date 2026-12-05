@@ -89,6 +89,11 @@ class IncidentOut(BaseModel):
     created_at: Optional[datetime]
 
 
+class IncidentSummaryOut(BaseModel):
+    open_count: int
+    latest_open_id: Optional[str] = None
+
+
 class IncidentDetailsIn(BaseModel):
     details: Dict[str, Any]
 
@@ -378,6 +383,32 @@ async def list_incidents(
         stmt = stmt.where(Incident.status == incident_status)
     rows = (await db.execute(stmt.order_by(Incident.created_at.desc()).limit(limit))).scalars()
     return [IncidentOut.model_validate(r, from_attributes=True) for r in rows]
+
+
+@router.get("/v1/incidents/summary", response_model=IncidentSummaryOut)
+async def incident_summary(
+    agent_id: Optional[str] = None,
+    project: Project = Depends(get_current_project),
+    db: AsyncSession = Depends(get_db),
+) -> IncidentSummaryOut:
+    """Return an exact open-incident count and newest open incident id without loading details."""
+    filters = [Incident.project_id == project.id, Incident.status == "open"]
+    if agent_id:
+        filters.append(Incident.agent_id == agent_id)
+    open_count = int(
+        (await db.execute(select(func.count(Incident.id)).where(*filters))).scalar_one()
+    )
+    latest_open_id: Optional[str] = None
+    if open_count > 0:
+        latest_open_id = (
+            await db.execute(
+                select(Incident.id)
+                .where(*filters)
+                .order_by(Incident.created_at.desc(), Incident.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+    return IncidentSummaryOut(open_count=open_count, latest_open_id=latest_open_id)
 
 
 async def _incident_or_404(db: AsyncSession, project: Project, incident_id: str) -> Incident:

@@ -115,6 +115,10 @@ class ControlPlaneClient:
         params = {k: v for k, v in (("agent_id", agent_id), ("status", status)) if v}
         return self._request("GET", "/v1/incidents", params=params)
 
+    def incident_summary(self, agent_id: Optional[str] = None) -> dict:
+        params = {"agent_id": agent_id} if agent_id else None
+        return self._request("GET", "/v1/incidents/summary", params=params)
+
     def get_incident(self, incident_id: str) -> dict:
         return self._request("GET", f"/v1/incidents/{incident_id}")
 

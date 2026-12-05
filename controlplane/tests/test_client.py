@@ -123,3 +123,15 @@ def test_http_token_store_roundtrip_through_broker():
     with pytest.raises(Exception, match="token_revoked"):
         broker.authorize(issued.token, "airline", "search")
     assert broker.revoke("atk_missing") is False
+
+
+def test_incident_summary_requests_summary_endpoint():
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.path, str(request.url.params)))
+        return httpx.Response(200, json={"open_count": 142, "latest_open_id": "inc-142"})
+
+    summary = make_client(handler).incident_summary(agent_id="agt_1")
+    assert summary == {"open_count": 142, "latest_open_id": "inc-142"}
+    assert seen == [("/v1/incidents/summary", "agent_id=agt_1")]

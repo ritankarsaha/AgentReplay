@@ -154,6 +154,11 @@ export interface IncidentOut {
   created_at: string | null;
 }
 
+export interface IncidentSummaryOut {
+  open_count: number;
+  latest_open_id: string | null;
+}
+
 export interface EvidenceRef {
   span_id: string;
   hash: string;
@@ -312,6 +317,10 @@ export function getIncidents(
   if (filter.runId) params.set("run_id", filter.runId);
   if (filter.status) params.set("status", filter.status);
   return ingestFetch<IncidentOut[]>(`/v1/incidents?${params}`, scope);
+}
+
+export function getOpenIncidentSummary(scope: ViewerScope) {
+  return ingestFetch<IncidentSummaryOut>("/v1/incidents/summary", scope);
 }
 
 export async function getIncident(scope: ViewerScope, id: string): Promise<IncidentOut | null> {
