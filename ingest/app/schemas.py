@@ -24,7 +24,7 @@ class SpanIn(BaseModel):
     output: Optional[Any] = None
     error: Optional[dict] = None
     started_at: datetime
-    duration_ms: float
+    duration_ms: float = Field(ge=0.0)
     fingerprint: str
 
 
@@ -55,7 +55,7 @@ class SpanOut(BaseModel):
     output: Optional[Any]
     error: Optional[dict]
     started_at: datetime
-    duration_ms: float
+    duration_ms: float = Field(ge=0.0)
     fingerprint: Optional[str]
 
 
