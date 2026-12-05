@@ -354,7 +354,9 @@ async def get_run_with_spans(session: AsyncSession, *, project_id: str, run_id: 
     return result.scalar_one_or_none()
 
 
-async def get_run_with_spans_by_id(session: AsyncSession, *, run_id: str) -> Optional[Run]:
+async def get_run_with_spans_by_id(
+    session: AsyncSession, *, run_id: str, populate_existing: bool = False
+) -> Optional[Run]:
     """Project-agnostic lookup for the classifier (chunk 3.6).
 
     Unlike `get_run_with_spans`, not scoped by `project_id` — the Celery
@@ -363,6 +365,8 @@ async def get_run_with_spans_by_id(session: AsyncSession, *, run_id: str) -> Opt
     on behalf of an API-key-authenticated project.
     """
     stmt = select(Run).options(selectinload(Run.spans)).where(Run.id == run_id)
+    if populate_existing:
+        stmt = stmt.execution_options(populate_existing=True)
     result = await session.execute(stmt)
     return result.scalar_one_or_none()
 

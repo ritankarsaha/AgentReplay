@@ -134,6 +134,8 @@ class ClassifyOut(BaseModel):
     failure_class: Optional[str]
     culprit_span_id: Optional[str]
     diagnosis: Optional[Dict[str, Any]]
+    newly_classified: bool = False
+    attempt_id: Optional[str] = None
 
 
 class TrustIn(BaseModel):
@@ -424,14 +426,21 @@ async def classify_incident_run(
         raise HTTPException(status.HTTP_409_CONFLICT, "Run is not in a classifiable state")
     if not settings.classifier_configured:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "No classifier backend is configured")
-    await classify_run_async(run.id, db, settings)
+    was_classified = run.classification_status == "done"
+    await db.commit()
+    classified_now = await classify_run_async(run.id, db, settings)
     await db.refresh(run)
+    if classified_now is None:
+        classified_now = not was_classified and run.classification_status == "done"
+    attempt_id = (run.diagnosis or {}).get("attempt_id") if isinstance(run.diagnosis, dict) else None
     return ClassifyOut(
         run_id=run.id,
         classification_status=run.classification_status,
         failure_class=run.failure_class,
         culprit_span_id=run.root_span_id,
         diagnosis=run.diagnosis,
+        newly_classified=bool(classified_now),
+        attempt_id=attempt_id,
     )
 
 

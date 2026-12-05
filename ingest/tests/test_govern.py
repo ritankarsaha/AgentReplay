@@ -302,7 +302,146 @@ async def test_classify_incident_run(client, monkeypatch):
     assert done.status_code == 200
     assert done.json()["failure_class"] == "disobey_task_specification"
     assert done.json()["classification_status"] == "done"
+    assert done.json()["newly_classified"] is True
+    again = await client.post(f"/v1/incidents/{incident_id}/classify", headers=h)
+    assert again.status_code == 200
+    assert again.json()["newly_classified"] is False
     assert (await client.post(f"/v1/incidents/{incident_id}/classify", headers=auth_headers(OTHER_API_KEY))).status_code == 404
+
+
+async def test_classify_incident_run_marks_reprocessing_as_not_newly_classified(client, monkeypatch):
+    from app import meta as meta_module
+
+    incident_id = await _halted_incident(client, "run-reprocess")
+    h = auth_headers()
+    monkeypatch.setenv("AGENTREPLAY_INGEST_CLASSIFIER_BACKEND", "meta")
+    monkeypatch.setenv("AGENTREPLAY_INGEST_META_API_KEY", "k")
+
+    calls = 0
+
+    def fake_call_meta_tool(**kwargs):
+        nonlocal calls
+        calls += 1
+        return meta_module.MetaToolResult(
+            arguments={
+                "failure_class": "disobey_task_specification",
+                "culprit_span_id": "unknown",
+                "diagnosis": "agent ignored constraint",
+                "suggested_assertion": {"type": "structural", "description": "enforce cap"},
+            },
+            prompt_tokens=100,
+            completion_tokens=40,
+            reasoning_tokens=10,
+            cost_usd=0.0042,
+        )
+
+    monkeypatch.setattr(meta_module, "call_meta_tool", fake_call_meta_tool)
+
+    first = await client.post(f"/v1/incidents/{incident_id}/classify", headers=h)
+    assert first.status_code == 200
+    first_body = first.json()
+    assert first_body["classification_status"] == "done"
+    assert first_body["newly_classified"] is True
+    assert first_body["attempt_id"]
+    assert first_body["diagnosis"]["usage"]["cost_usd"] == 0.0042
+    assert calls == 1
+
+    for _ in range(3):
+        reprocessed = await client.post(f"/v1/incidents/{incident_id}/classify", headers=h)
+        assert reprocessed.status_code == 200
+        body = reprocessed.json()
+        assert body["classification_status"] == "done"
+        assert body["newly_classified"] is False
+        assert body["attempt_id"] == first_body["attempt_id"]
+        assert body["diagnosis"] == first_body["diagnosis"]
+        assert body["diagnosis"]["usage"]["cost_usd"] == 0.0042
+
+    assert calls == 1
+
+
+async def test_classify_incident_run_concurrent_requests_no_deadlock_or_double_charge(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+    import httpx
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from app.db import Base, get_db, make_session_factory
+    from app.main import app
+    from app.models import Project
+    from app.security import hash_api_key
+    from app import meta as meta_module
+    from .conftest import TEST_API_KEY, TEST_PROJECT_ID
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'govern_concurrent.db'}"
+    engine = create_async_engine(db_url, connect_args={"check_same_thread": False})
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_factory = make_session_factory(engine)
+
+    async def _get_db():
+        async with session_factory() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+
+    async with session_factory() as session:
+        session.add(Project(id=TEST_PROJECT_ID, name="Concurrent", api_key_hash=hash_api_key(TEST_API_KEY)))
+        await session.commit()
+
+    monkeypatch.setenv("AGENTREPLAY_INGEST_CLASSIFIER_BACKEND", "meta")
+    monkeypatch.setenv("AGENTREPLAY_INGEST_META_API_KEY", "k")
+
+    entered = threading.Event()
+    calls = 0
+
+    def slow_call_meta_tool(**kwargs):
+        nonlocal calls
+        calls += 1
+        entered.set()
+        threading.Event().wait(0.05)
+        return meta_module.MetaToolResult(
+            arguments={
+                "failure_class": "disobey_task_specification",
+                "culprit_span_id": "unknown",
+                "diagnosis": "concurrent diagnosis",
+                "suggested_assertion": {"type": "structural", "description": "check"},
+            },
+            prompt_tokens=10,
+            completion_tokens=5,
+            reasoning_tokens=1,
+            cost_usd=0.003,
+        )
+
+    monkeypatch.setattr(meta_module, "call_meta_tool", slow_call_meta_tool)
+    app.dependency_overrides[get_db] = _get_db
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            h = auth_headers()
+            await ac.post(
+                "/v1/spans",
+                json={"spans": [_span("run-conc", "alert", "agentreplay.halt", input_={"kind": "scope_violation"})]},
+                headers=h,
+            )
+            incident_id = (await ac.get("/v1/incidents", headers=h)).json()[0]["id"]
+
+            t1 = asyncio.create_task(ac.post(f"/v1/incidents/{incident_id}/classify", headers=h))
+            while not entered.is_set():
+                await asyncio.sleep(0.005)
+            t2 = asyncio.create_task(ac.post(f"/v1/incidents/{incident_id}/classify", headers=h))
+            r1, r2 = await asyncio.gather(t1, t2)
+
+        assert r1.status_code == 200 and r2.status_code == 200
+        b1, b2 = r1.json(), r2.json()
+        assert sorted([b1["newly_classified"], b2["newly_classified"]]) == [False, True]
+        assert b1["attempt_id"] and b1["attempt_id"] == b2["attempt_id"]
+        assert b1["diagnosis"] == b2["diagnosis"]
+        assert calls == 1
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()
 
 
 async def test_incidents_can_be_filtered_by_run(client):

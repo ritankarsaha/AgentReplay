@@ -172,6 +172,103 @@ def test_chat_gives_up_after_one_retry_and_passes_pinning_only_when_asked():
     assert calls[0]["temperature"] == 0 and calls[0]["seed"] == 7
 
 
+def test_ledger_idempotency_key_deduplicates_in_memory_and_across_jsonl_reloads(tmp_path):
+    path = str(tmp_path / "credits.jsonl")
+    led1 = ledger.Ledger()
+    led1.configure(path)
+    usage = {"prompt_tokens": 1000, "completion_tokens": 500, "cost_usd": 0.005}
+
+    first = led1.record("muse-spark-classifier", usage, cost=0.005, purpose="classify", idempotency_key="classify:att-1")
+    dup = led1.record("muse-spark-classifier", usage, cost=0.005, purpose="classify", idempotency_key="classify:att-1")
+    other = led1.record("muse-spark-classifier", usage, cost=0.005, purpose="classify", idempotency_key="classify:att-2")
+
+    assert dup == first
+    assert other != first
+    assert len(led1.entries) == 2
+    assert led1.summary()["cost_usd"] == 0.01
+
+    led2 = ledger.Ledger()
+    led2.configure(path)
+    replayed = led2.record("muse-spark-classifier", usage, cost=0.005, purpose="classify", idempotency_key="classify:att-1")
+    assert replayed == first
+    assert len(led2.entries) == 0
+    assert len(ledger.load(path)) == 2
+
+
+def test_ledger_idempotency_key_is_thread_safe(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    path = str(tmp_path / "concurrent.jsonl")
+    led = ledger.Ledger()
+    led.configure(path)
+    usage = {"prompt_tokens": 10, "completion_tokens": 10, "cost_usd": 0.002}
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(
+            pool.map(
+                lambda _: led.record(
+                    "muse-spark-classifier", usage, cost=0.002, purpose="classify", idempotency_key="classify:same"
+                ),
+                range(16),
+            )
+        )
+
+    assert len(led.entries) == 1
+    assert len(ledger.load(path)) == 1
+    assert all(r == results[0] for r in results)
+
+
+def test_ledger_loads_legacy_jsonl_without_idempotency_key(tmp_path):
+    path = tmp_path / "legacy.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "purpose": "classify",
+                "model": "muse-spark-classifier",
+                "prompt_tokens": 10,
+                "completion_tokens": 20,
+                "cost_usd": 0.001,
+                "at": "2026-10-29T00:00:00+00:00",
+            }
+        )
+        + "\n"
+    )
+    loaded = ledger.load(str(path))
+    assert len(loaded) == 1
+    assert loaded[0].idempotency_key is None
+    assert loaded[0].cost_usd == 0.001
+
+
+def _mp_ledger_worker(path: str, barrier, proc_idx: int) -> None:
+    led = ledger.Ledger()
+    led.configure(path)
+    barrier.wait(timeout=10)
+    usage = {"prompt_tokens": 100, "completion_tokens": 50, "cost_usd": 0.005}
+    led.record("muse-spark-classifier", usage, cost=0.005, purpose="classify", idempotency_key="classify:shared")
+    led.record("muse-spark-classifier", usage, cost=0.005, purpose="classify", idempotency_key=f"classify:proc-{proc_idx}")
+
+
+def test_ledger_idempotency_and_serialization_across_os_processes(tmp_path):
+    import multiprocessing
+
+    ctx = multiprocessing.get_context("spawn")
+    path = str(tmp_path / "mp_credits.jsonl")
+    n_procs = 4
+    barrier = ctx.Barrier(n_procs)
+    procs = [ctx.Process(target=_mp_ledger_worker, args=(path, barrier, i)) for i in range(n_procs)]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(timeout=15)
+        assert p.exitcode == 0
+
+    loaded = ledger.load(path)
+    keys = [e.idempotency_key for e in loaded]
+    assert keys.count("classify:shared") == 1
+    assert set(keys) == {"classify:shared", *{f"classify:proc-{i}" for i in range(n_procs)}}
+    assert len(loaded) == 1 + n_procs
+
+
 def test_replay_isolates_returned_objects_from_caller_mutation(tmp_path):
     path = record(tmp_path, [("sam", {}, {"boxes": [{"x": 1}]})])
     replay = cas.Cassette(path, "replay")

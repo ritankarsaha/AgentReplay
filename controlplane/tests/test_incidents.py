@@ -149,3 +149,140 @@ def test_an_unexpected_exception_in_the_classify_beat_does_not_crash_the_pipelin
 
     report = IncidentPipeline(Broken(travelbot_trace)).process("inc-1")
     assert report.classification is None and "KeyError" in report.notes[0] and report.dispute is not None
+
+
+class StatefulClassifyClient(FakeClient):
+    def __init__(self, trace, *, cost_usd: float = 0.005, **kwargs):
+        super().__init__(trace, **kwargs)
+        self.cost_usd = cost_usd
+        self.stored = None
+        self.classify_calls = 0
+
+    def classify_incident(self, incident_id):
+        import threading
+
+        if not hasattr(self, "_lock"):
+            self._lock = threading.Lock()
+        with self._lock:
+            self.classify_calls += 1
+            if self.stored is None:
+                self.stored = {
+                    "run_id": "run-1",
+                    "classification_status": "done",
+                    "failure_class": "disobey_task_specification",
+                    "culprit_span_id": "abc",
+                    "attempt_id": "att-1",
+                    "diagnosis": {
+                        "attempt_id": "att-1",
+                        "text": "booked the wrong flight",
+                        "model": "muse-spark-1.3",
+                        "backend": "meta",
+                        "usage": {"prompt_tokens": 100, "completion_tokens": 50, "cost_usd": self.cost_usd},
+                        "classified_at": "2026-12-05T00:00:00+00:00",
+                    },
+                }
+                return {**self.stored, "newly_classified": True}
+            return {**self.stored, "newly_classified": False}
+
+
+def test_new_classification_charges_ledger_once_and_reprocessing_does_not_charge(
+    travelbot_trace, monkeypatch, tmp_path
+):
+    from controlplane import ledger
+
+    isolated = ledger.Ledger()
+    isolated.configure(str(tmp_path / "credits.jsonl"))
+    monkeypatch.setattr(ledger, "LEDGER", isolated)
+
+    client = StatefulClassifyClient(travelbot_trace, cost_usd=0.0075)
+    first = IncidentPipeline(client).process("inc-1")
+
+    assert first.classification["failure_class"] == "disobey_task_specification"
+    assert first.classification["usage"]["cost_usd"] == 0.0075
+    assert isolated.summary()["calls"] == 1
+    assert isolated.summary()["cost_usd"] == 0.0075
+
+    for _ in range(4):
+        reprocessed = IncidentPipeline(client).process("inc-1")
+        assert reprocessed.classification["failure_class"] == "disobey_task_specification"
+        assert reprocessed.classification["diagnosis"] == "booked the wrong flight"
+        assert reprocessed.classification["usage"]["cost_usd"] == 0.0075
+
+    assert isolated.summary()["calls"] == 1
+    assert isolated.summary()["cost_usd"] == 0.0075
+    assert len(ledger.load(str(tmp_path / "credits.jsonl"))) == 1
+
+
+def test_reprocessing_across_fresh_process_ledger_does_not_charge_historical_usage(
+    travelbot_trace, monkeypatch, tmp_path
+):
+    from controlplane import ledger
+
+    ledger_path = str(tmp_path / "credits.jsonl")
+    client = StatefulClassifyClient(travelbot_trace, cost_usd=0.012)
+
+    led1 = ledger.Ledger()
+    led1.configure(ledger_path)
+    monkeypatch.setattr(ledger, "LEDGER", led1)
+    IncidentPipeline(client).process("inc-1")
+    assert len(ledger.load(ledger_path)) == 1
+
+    led2 = ledger.Ledger()
+    led2.configure(ledger_path)
+    monkeypatch.setattr(ledger, "LEDGER", led2)
+    report = IncidentPipeline(client).process("inc-1")
+
+    assert report.classification["usage"]["cost_usd"] == 0.012
+    assert led2.summary()["calls"] == 0
+    assert len(ledger.load(ledger_path)) == 1
+
+
+def test_retrying_same_billable_attempt_does_not_duplicate_ledger_entry(
+    travelbot_trace, monkeypatch, tmp_path
+):
+    from controlplane import ledger
+
+    isolated = ledger.Ledger()
+    isolated.configure(str(tmp_path / "credits.jsonl"))
+    monkeypatch.setattr(ledger, "LEDGER", isolated)
+
+    same_attempt = {
+        "run_id": "run-1",
+        "classification_status": "done",
+        "failure_class": "disobey_task_specification",
+        "culprit_span_id": "abc",
+        "newly_classified": True,
+        "attempt_id": "att-retry-1",
+        "diagnosis": {
+            "attempt_id": "att-retry-1",
+            "text": "booked the wrong flight",
+            "model": "muse-spark-1.3",
+            "backend": "meta",
+            "usage": {"prompt_tokens": 100, "completion_tokens": 50, "cost_usd": 0.009},
+            "classified_at": "2026-12-05T00:00:00+00:00",
+        },
+    }
+    client = FakeClient(travelbot_trace, classify=same_attempt)
+    IncidentPipeline(client).process("inc-1")
+    IncidentPipeline(client).process("inc-1")
+
+    assert isolated.summary()["calls"] == 1
+    assert isolated.summary()["cost_usd"] == 0.009
+
+
+def test_concurrent_incident_processing_charges_once(travelbot_trace, monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from controlplane import ledger
+
+    isolated = ledger.Ledger()
+    isolated.configure(str(tmp_path / "credits.jsonl"))
+    monkeypatch.setattr(ledger, "LEDGER", isolated)
+
+    client = StatefulClassifyClient(travelbot_trace, cost_usd=0.006)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        reports = list(pool.map(lambda _: IncidentPipeline(client).process("inc-1"), range(8)))
+
+    assert all(r.classification["failure_class"] == "disobey_task_specification" for r in reports)
+    assert isolated.summary()["calls"] == 1
+    assert isolated.summary()["cost_usd"] == 0.006
