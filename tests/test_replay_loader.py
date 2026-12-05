@@ -72,6 +72,50 @@ def test_fetch_run_network_error_raises_trace_fetch_error(monkeypatch):
         loader.fetch_run("x", endpoint="http://ingest.test", api_key="k")
 
 
+def test_fetch_run_invalid_json_200_raises_trace_fetch_error(monkeypatch):
+    monkeypatch.setattr(
+        loader,
+        "_build_client",
+        _client_for(lambda r: httpx.Response(200, text="<html>proxy login</html>")),
+    )
+
+    with pytest.raises(TraceFetchError, match="invalid JSON"):
+        loader.fetch_run("x", endpoint="http://ingest.test", api_key="k")
+
+
+def test_fetch_run_missing_spans_200_raises_trace_fetch_error(monkeypatch):
+    monkeypatch.setattr(
+        loader,
+        "_build_client",
+        _client_for(lambda r: httpx.Response(200, json={"id": "x"})),
+    )
+
+    with pytest.raises(TraceFetchError, match="unexpected response shape"):
+        loader.fetch_run("x", endpoint="http://ingest.test", api_key="k")
+
+
+def test_fetch_run_non_object_json_200_raises_trace_fetch_error(monkeypatch):
+    monkeypatch.setattr(
+        loader,
+        "_build_client",
+        _client_for(lambda r: httpx.Response(200, json=[1, 2, 3])),
+    )
+
+    with pytest.raises(TraceFetchError, match="unexpected response shape"):
+        loader.fetch_run("x", endpoint="http://ingest.test", api_key="k")
+
+
+def test_fetch_run_non_list_spans_200_raises_trace_fetch_error(monkeypatch):
+    monkeypatch.setattr(
+        loader,
+        "_build_client",
+        _client_for(lambda r: httpx.Response(200, json={"id": "x", "spans": "not-a-list"})),
+    )
+
+    with pytest.raises(TraceFetchError, match="unexpected response shape"):
+        loader.fetch_run("x", endpoint="http://ingest.test", api_key="k")
+
+
 def test_trace_fetch_error_carries_run_id():
     exc = TraceFetchError("run-1", "something went wrong")
     assert exc.run_id == "run-1"
