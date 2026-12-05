@@ -84,6 +84,13 @@ class ForeignRunError(Exception):
     """A batch referenced a `run_id` that already belongs to another project."""
 
 
+def _as_utc(value: datetime) -> datetime:
+    """Normalize naive/offset datetimes to UTC so SQLite and Postgres compare instants identically."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 async def upsert_run(
     session: AsyncSession,
     *,
@@ -97,11 +104,14 @@ async def upsert_run(
     failure_class: Optional[str] = None,
     root_span_id: Optional[str] = None,
 ) -> None:
-    """Lazily create a `runs` row on first span seen for `run_id`, else bump `last_seen_at`.
+    """Lazily create a `runs` row on first span seen for `run_id`, else merge timestamps/metadata.
 
     Resolves the open question in PROGRESS.md: the SDK sends spans only, no
     explicit run-start/run-end signal, so the ingest API derives `runs` rows
     from the spans themselves.
+
+    `started_at` keeps the earliest timestamp seen across batches and
+    `last_seen_at` keeps the latest, so out-of-order batches stay accurate.
 
     `agent_version`/`framework` (CLAUDE.md §3.4) are set from the batch on
     insert. On conflict, a null value from a later batch never clobbers a
@@ -115,6 +125,8 @@ async def upsert_run(
     `failure_class`/`root_span_id` use the same latest-non-null-wins
     COALESCE convention as `agent_version`/`framework`.
     """
+    started_at = _as_utc(started_at)
+    last_seen_at = _as_utc(last_seen_at)
     table = Run.__table__
     stmt = _insert(session, table).values(
         id=run_id,
@@ -130,7 +142,14 @@ async def upsert_run(
     stmt = stmt.on_conflict_do_update(
         index_elements=[table.c.id],
         set_={
-            "last_seen_at": stmt.excluded.last_seen_at,
+            "started_at": case(
+                (stmt.excluded.started_at < table.c.started_at, stmt.excluded.started_at),
+                else_=table.c.started_at,
+            ),
+            "last_seen_at": case(
+                (stmt.excluded.last_seen_at > table.c.last_seen_at, stmt.excluded.last_seen_at),
+                else_=table.c.last_seen_at,
+            ),
             "agent_version": func.coalesce(stmt.excluded.agent_version, table.c.agent_version),
             "framework": func.coalesce(stmt.excluded.framework, table.c.framework),
             # `halted` is terminal: a late batch must not downgrade it.
@@ -272,10 +291,11 @@ async def ingest_batch(
     first_seen: dict[str, datetime] = {}
     last_seen: dict[str, datetime] = {}
     for span in spans:
-        if span.run_id not in first_seen or span.started_at < first_seen[span.run_id]:
-            first_seen[span.run_id] = span.started_at
-        if span.run_id not in last_seen or span.started_at > last_seen[span.run_id]:
-            last_seen[span.run_id] = span.started_at
+        span_ts = _as_utc(span.started_at)
+        if span.run_id not in first_seen or span_ts < first_seen[span.run_id]:
+            first_seen[span.run_id] = span_ts
+        if span.run_id not in last_seen or span_ts > last_seen[span.run_id]:
+            last_seen[span.run_id] = span_ts
 
     failure_signals = _failure_signals(spans)
     halt_signals = _halt_signals(spans)
