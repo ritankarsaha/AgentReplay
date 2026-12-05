@@ -64,7 +64,8 @@ jobs:
           /tmp/clean/bin/agentreplay --version
           /tmp/clean/bin/agentreplay claude-code --help
           /tmp/clean/bin/pip install "$(ls $GITHUB_WORKSPACE/dist/*.whl)[controlplane]"
-          /tmp/clean/bin/python -c "from controlplane.onboard import govern"
+          cd /tmp && /tmp/clean/bin/python -c "from controlplane.onboard import govern; from controlplane.client import ControlPlaneClient; from controlplane.govern import ScopeGuard, compute_trust"
+          cd /tmp && /tmp/clean/bin/python -c "import importlib.util; assert importlib.util.find_spec('controlplane.scripts') is None, 'controlplane.scripts must stay source-checkout only'"
 
   frameworks:
     name: Framework adapters (CrewAI, LiteLLM, OpenAI Agents)

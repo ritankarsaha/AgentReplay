@@ -50,9 +50,12 @@ tools, failures, redaction, replay, test generation and CI.
 | Path | What | License |
 |---|---|---|
 | `agentreplay/` | Python SDK + CLI (recorder, replay engine, test generator, regression runner) | Apache-2.0 |
+| `controlplane/` | Client-side governance (`onboard`, `client`, `govern` — shipped via `agentreplay[controlplane]`); `scripts/`, `demo.py`, `learn/`, `transact/`, `world/` are source-checkout only | Apache-2.0 |
 | `examples/`, `tests/`, `.github/actions/` | Examples, SDK tests, the `agentreplay-gate` Action | Apache-2.0 |
 | `ingest/` | Hosted API: ingest, classifier, regression-case storage | Source-available ([ingest/LICENSE](ingest/LICENSE)) |
 | `web/` | Dashboard (Next.js) | Source-available ([web/LICENSE](web/LICENSE)) |
+
+> **What `pip install 'agentreplay[controlplane]'` provides:** it installs `cryptography` alongside the client-side governance modules (`controlplane.onboard`, `controlplane.client`, `controlplane.govern`). Repo scripts such as `python -m controlplane.scripts.phase3_check` are not packaged in the wheel and require a source checkout (`pip install -e ".[dev]"`).
 
 The SDK is open source; the hosted service components are source-available for
 review. See [NOTICE](NOTICE).

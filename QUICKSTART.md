@@ -215,6 +215,8 @@ pip install 'agentreplay[controlplane]'
 agentreplay agent init support-bot --tools lookup_order,issue_refund --max-calls 20 --max-spend 5000
 ```
 
+> The `[controlplane]` extra installs `cryptography` and ships the client-side governance modules (`controlplane.onboard`, `controlplane.client`, `controlplane.govern`) in the wheel. Repo scripts and demos (`controlplane.scripts.*`, `controlplane.demo`, etc.) are not included in the wheel and require a source checkout.
+
 ```python
 import agentreplay
 from controlplane.onboard import govern
