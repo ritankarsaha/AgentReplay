@@ -56,11 +56,15 @@ dashboard will fail.
 
 ## 5. Known operational limits
 
-- Rate limits are in-process: with N Fly machines the real limit is N x the
-  configured one. Move the counters to Redis if you need exact limits.
+- Rate limits and daily LLM spend caps are stored in Redis (`AGENTREPLAY_INGEST_REDIS_URL`) and shared across all `app` and `worker` instances.
+  - Supported Redis deployments: standalone (`redis://` / `rediss://`), primary-replica (point `AGENTREPLAY_INGEST_REDIS_URL` at the writable primary endpoint), and Redis Sentinel (`sentinel://` / `redis+sentinel://host:26379/service_name/db`).
+  - Multi-shard Redis Cluster setups that partition keys across hash slots are not supported for atomic multi-key rate-limit Lua scripts; `CROSSSLOT` errors follow `AGENTREPLAY_INGEST_RATE_LIMIT_FAILURE_POLICY` (`fail_closed` returns HTTP `503`, `fail_open` logs and allows) rather than falling back to non-atomic sequential checks.
+- Set `AGENTREPLAY_INGEST_TRUSTED_PROXIES` (comma-separated IPs/CIDRs) when running behind a reverse proxy so `X-Forwarded-For` is parsed right-to-left only from trusted hops.
+- LLM daily protection distinguishes priced models from unpriced models:
+  - **Dollar-based spend protection** (`AGENTREPLAY_INGEST_LLM_DAILY_SPEND_CAP_USD`): enforced atomically in micro-USD for models with verified/configured pricing (`muse-spark`, or operator-supplied `AGENTREPLAY_INGEST_MODEL_PRICES_JSON`).
+  - **Call-count protection** (`AGENTREPLAY_INGEST_LLM_DAILY_UNPRICED_CALL_CAP`, default `20` calls/day under `AGENTREPLAY_INGEST_LLM_UNPRICED_MODEL_POLICY=cap_calls`, or strict rejection via `block`): applied to models with no configured price so they cannot bypass daily protection without inventing token prices.
+  - Cached responses (e.g. `generate-test` when an `assertion_spec` already exists) bypass LLM spend reservation while still enforcing general API request-rate limits (`AGENTREPLAY_INGEST_API_RATE_LIMIT_PER_MIN` / `AGENTREPLAY_INGEST_API_IP_RATE_LIMIT_PER_MIN`).
 - Open signup (any Google account) is on unless `AUTH_ALLOWED_EMAILS` is set.
   Set it for a private beta.
 - Supabase free tier auto-pauses after inactivity and takes every route down;
   use a paid plan for a public service.
-- LLM-backed features (classification, test generation) cost you money per
-  call; the per-project hourly cap is the only brake.

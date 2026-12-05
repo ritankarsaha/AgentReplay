@@ -2,16 +2,18 @@ from __future__ import annotations
 
 import sys
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import crud
 from ..config import get_settings
 from ..db import get_db
-from ..deps import get_current_project
+from ..deps import get_current_project, get_rate_limiter
 from ..models import Project
-from ..security import rate_limiter
+from ..quotas import quota_for_project
+from ..rate_limit import RedisRateLimiter
 from ..schemas import IngestResponse, SpanBatchIn
+from ..security import extract_client_ip
 from ..tasks import enqueue_classification
 
 router = APIRouter(tags=["spans"])
@@ -19,9 +21,11 @@ router = APIRouter(tags=["spans"])
 
 @router.post("/v1/spans", response_model=IngestResponse, status_code=status.HTTP_202_ACCEPTED)
 async def ingest_spans(
+    request: Request,
     batch: SpanBatchIn,
     project: Project = Depends(get_current_project),
     db: AsyncSession = Depends(get_db),
+    limiter: RedisRateLimiter = Depends(get_rate_limiter),
 ) -> IngestResponse:
     """Wire contract for `agentreplay.exporter.BackgroundExporter` (chunk 1.4).
 
@@ -34,14 +38,18 @@ async def ingest_spans(
     missing key.
     """
     settings = get_settings()
-    if len(batch.spans) > settings.max_spans_per_batch:
+    quota = quota_for_project(project, settings)
+    if len(batch.spans) > quota.max_spans_per_batch:
         raise HTTPException(
             status.HTTP_413_CONTENT_TOO_LARGE,
-            f"Batch too large ({len(batch.spans)} spans; max {settings.max_spans_per_batch})",
+            f"Batch too large ({len(batch.spans)} spans; max {quota.max_spans_per_batch})",
         )
-    rate_limiter.check(
-        f"ingest:{project.id}", limit=settings.ingest_rate_limit_per_min,
-        window_seconds=60, label="requests",
+    client_ip = extract_client_ip(request, settings.trusted_proxy_list)
+    await limiter.check_ingest(
+        project_id=project.id,
+        client_ip=client_ip,
+        quota=quota,
+        settings=settings,
     )
 
     if batch.project_id is not None and batch.project_id != project.id:

@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_DATABASE_URL = "postgresql+asyncpg://agentreplay:agentreplay@localhost:5432/agentreplay"
@@ -56,8 +57,24 @@ class Settings(BaseSettings):
     max_request_bytes: int = 5_000_000
     max_spans_per_batch: int = 1000
     ingest_rate_limit_per_min: int = 600
+    ingest_ip_rate_limit_per_min: int = 1200
+    api_rate_limit_per_min: int = 300
+    api_ip_rate_limit_per_min: int = 600
     llm_rate_limit_per_hour: int = 30
+    llm_ip_rate_limit_per_hour: int = 60
+    auth_fail_ip_rate_limit_per_min: int = 60
     max_projects_per_user: int = 5
+    rate_limit_redis_prefix: str = "agentreplay:rl:v1"
+    rate_limit_failure_policy: str = "fail_closed"
+    rate_limit_redis_timeout_s: float = 1.0
+    trusted_proxies: str = ""
+    llm_daily_spend_cap_usd: float = 10.0
+    llm_daily_unpriced_call_cap: int = 20
+    llm_unpriced_model_policy: str = "cap_calls"
+    llm_spend_reserve_output_tokens: int = 128
+    llm_spend_reserve_usd: Optional[float] = None
+    plan_quotas_json: Optional[str] = None
+    model_prices_json: Optional[str] = None
 
     # Celery + classifier (chunk 3.6, CLAUDE.md §3.6). `redis_url` doubles as
     # both Celery broker and result backend — one moving part, not two.
@@ -85,6 +102,26 @@ class Settings(BaseSettings):
     assertion_spec_nim_api_key: Optional[str] = None
     assertion_spec_nim_model: str = DEFAULT_ASSERTION_SPEC_NIM_MODEL
     assertion_spec_meta_api_key: Optional[str] = None
+
+    @field_validator("rate_limit_failure_policy")
+    @classmethod
+    def _validate_failure_policy(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in ("fail_closed", "fail_open"):
+            raise ValueError("rate_limit_failure_policy must be 'fail_closed' or 'fail_open'")
+        return normalized
+
+    @field_validator("llm_unpriced_model_policy")
+    @classmethod
+    def _validate_unpriced_model_policy(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in ("cap_calls", "block"):
+            raise ValueError("llm_unpriced_model_policy must be 'cap_calls' or 'block'")
+        return normalized
+
+    @property
+    def trusted_proxy_list(self) -> list[str]:
+        return [proxy.strip() for proxy in self.trusted_proxies.split(",") if proxy.strip()]
 
     @property
     def cors_origin_list(self) -> list[str]:

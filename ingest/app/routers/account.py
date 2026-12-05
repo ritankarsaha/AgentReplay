@@ -11,6 +11,7 @@ from .. import crud
 from ..config import Settings, get_settings
 from ..db import get_db
 from ..deps import ViewerUser, get_viewer_user
+from ..quotas import default_quota
 
 router = APIRouter(tags=["account"])
 
@@ -59,10 +60,11 @@ async def create_my_project(
     settings: Settings = Depends(get_settings),
 ) -> ProjectWithKeyOut:
     existing = await crud.list_projects_for_owner(db, owner_email=user.email)
-    if len(existing) >= settings.max_projects_per_user:
+    max_projects = default_quota(settings).max_projects_per_user
+    if len(existing) >= max_projects:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            f"Project limit reached ({settings.max_projects_per_user}). Contact us for more.",
+            f"Project limit reached ({max_projects}). Contact us for more.",
         )
     project, api_key = await crud.create_project(db, name=body.name.strip(), owner_email=user.email)
     return ProjectWithKeyOut(**_out(project).model_dump(), api_key=api_key)

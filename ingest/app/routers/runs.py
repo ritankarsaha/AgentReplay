@@ -1,19 +1,28 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import crud
 from ..assertion_spec import (
     AssertionSpecNotConfigured,
     RunNotClassifiedError,
+    assertion_spec_max_tokens_for,
+    assertion_spec_model_for,
+    assertion_spec_prompt_chars,
     generate_assertion_spec_for_run,
 )
 from ..config import get_settings
 from ..db import get_db
-from ..deps import get_current_project
-from ..models import Project
-from ..security import rate_limiter
+from ..deps import (
+    check_api_rate_limit,
+    get_current_project,
+    get_rate_limiter,
+    get_spend_guard,
+    llm_budget_guard,
+)
+from ..models import Project, Run
+from ..rate_limit import RedisRateLimiter
 from ..schemas import (
     AssertionSpecOut,
     GenerateTestOut,
@@ -23,17 +32,10 @@ from ..schemas import (
     run_to_detail_out,
     run_to_out,
 )
+from ..spend import DailySpendGuard
 from ..testgen import EntrypointFormatError, generate_test_files_for_run
 
 router = APIRouter(tags=["runs"])
-
-
-def _check_llm_budget(project: Project) -> None:
-    """Assertion-spec generation calls a paid LLM -- cap it per project."""
-    rate_limiter.check(
-        f"llm:{project.id}", limit=get_settings().llm_rate_limit_per_hour,
-        window_seconds=3600, label="LLM-backed requests",
-    )
 
 
 @router.get("/v1/runs", response_model=RunListOut)
@@ -65,9 +67,12 @@ async def get_run(
 
 @router.post("/v1/runs/{run_id}/assertion-spec", response_model=AssertionSpecOut)
 async def create_assertion_spec(
+    request: Request,
     run_id: str,
     project: Project = Depends(get_current_project),
     db: AsyncSession = Depends(get_db),
+    limiter: RedisRateLimiter = Depends(get_rate_limiter),
+    spend_guard: DailySpendGuard = Depends(get_spend_guard),
 ) -> AssertionSpecOut:
     """Generate (and persist) a structural assertion spec for an already-classified
     failure (CLAUDE.md §4 chunk 4.3 — "one click on a classified failure", §3.6).
@@ -81,10 +86,22 @@ async def create_assertion_spec(
     run = await crud.get_run_with_spans(db, project_id=project.id, run_id=run_id)
     if run is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
-    _check_llm_budget(project)
+    settings = get_settings()
+    await check_api_rate_limit(request=request, project=project, limiter=limiter, settings=settings)
 
     try:
-        spec = await generate_assertion_spec_for_run(run, db, get_settings())
+        async with llm_budget_guard(
+            request=request,
+            project=project,
+            limiter=limiter,
+            spend_guard=spend_guard,
+            settings=settings,
+            model=assertion_spec_model_for(settings),
+            prompt_chars=assertion_spec_prompt_chars(run),
+            max_output_tokens=assertion_spec_max_tokens_for(settings),
+        ) as budget:
+            spec = await generate_assertion_spec_for_run(run, db, settings)
+            budget.record_usage(spec.usage, model=spec.model)
     except RunNotClassifiedError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
     except AssertionSpecNotConfigured as exc:
@@ -95,10 +112,13 @@ async def create_assertion_spec(
 
 @router.post("/v1/runs/{run_id}/generate-test", response_model=GenerateTestOut)
 async def create_generated_test(
+    request: Request,
     run_id: str,
     body: GenerateTestRequest,
     project: Project = Depends(get_current_project),
     db: AsyncSession = Depends(get_db),
+    limiter: RedisRateLimiter = Depends(get_rate_limiter),
+    spend_guard: DailySpendGuard = Depends(get_spend_guard),
 ) -> GenerateTestOut:
     """The viewer's "Generate Test" button (CLAUDE.md §4 chunk 4.5).
 
@@ -113,10 +133,30 @@ async def create_generated_test(
     run = await crud.get_run_with_spans(db, project_id=project.id, run_id=run_id)
     if run is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
-    _check_llm_budget(project)
+    settings = get_settings()
+    await check_api_rate_limit(request=request, project=project, limiter=limiter, settings=settings)
+    needs_llm = (run.diagnosis or {}).get("assertion_spec") is None
 
     try:
-        result = await generate_test_files_for_run(run, body.entrypoint, db, get_settings())
+        if needs_llm:
+            async with llm_budget_guard(
+                request=request,
+                project=project,
+                limiter=limiter,
+                spend_guard=spend_guard,
+                settings=settings,
+                model=assertion_spec_model_for(settings),
+                prompt_chars=assertion_spec_prompt_chars(run),
+                max_output_tokens=assertion_spec_max_tokens_for(settings),
+            ) as budget:
+                result = await generate_test_files_for_run(run, body.entrypoint, db, settings)
+                if isinstance(result.assertion_spec, dict):
+                    budget.record_usage(
+                        result.assertion_spec.get("usage"),
+                        model=result.assertion_spec.get("model"),
+                    )
+        else:
+            result = await generate_test_files_for_run(run, body.entrypoint, db, settings)
     except EntrypointFormatError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
     except RunNotClassifiedError as exc:

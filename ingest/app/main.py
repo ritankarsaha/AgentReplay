@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from typing import Any, AsyncIterator, Optional
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
@@ -14,7 +14,9 @@ from . import models
 from .config import get_settings
 from .db import Base, engine
 from .limits import BodySizeLimitMiddleware
+from .rate_limit import RedisRateLimiter
 from .routers import account, activity, auth_events, evidence, govern, regression, runs, spans, usage
+from .spend import DailySpendGuard
 
 
 @asynccontextmanager
@@ -24,11 +26,25 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
-    yield
+    try:
+        yield
+    finally:
+        limiter = getattr(app.state, "rate_limiter", None)
+        if limiter is not None:
+            await limiter.aclose()
+        guard = getattr(app.state, "spend_guard", None)
+        if guard is not None:
+            await guard.aclose()
 
 
-def create_app() -> FastAPI:
+def create_app(
+    *,
+    redis_url: Optional[str] = None,
+    redis_client: Optional[Any] = None,
+) -> FastAPI:
     app = FastAPI(title="AgentReplay Ingest API", version="0.1.0", lifespan=lifespan)
+    app.state.rate_limiter = RedisRateLimiter(redis_url=redis_url, redis_client=redis_client)
+    app.state.spend_guard = DailySpendGuard(redis_url=redis_url, redis_client=redis_client)
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(

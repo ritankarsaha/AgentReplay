@@ -317,3 +317,124 @@ def test_exporter_omits_project_id_when_unset():
     exporter = BackgroundExporter(config, collector=collector, client=httpx.Client(transport=httpx.MockTransport(handler), base_url="http://t"))
     exporter.flush()
     assert "project_id" not in captured["body"]
+
+
+def test_429_respects_retry_after_and_succeeds_on_retry(monkeypatch):
+    from datetime import timedelta
+
+    attempts = 0
+    waits: List[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(429, headers={"Retry-After": "2"}, text="slow down")
+        if attempts == 2:
+            future = (datetime.now(timezone.utc) + timedelta(seconds=3)).strftime(
+                "%a, %d %b %Y %H:%M:%S GMT"
+            )
+            return httpx.Response(429, headers={"Retry-After": future}, text="still busy")
+        return httpx.Response(202, json={"accepted": 1})
+
+    transport = RecordingTransport(handler)
+    collector = SpanCollector()
+    collector.add(_make_span())
+    exp = _make_exporter(transport, collector=collector, max_retries=3, max_retry_after=10.0)
+    monkeypatch.setattr(exp._stop_event, "wait", lambda timeout: waits.append(timeout) or False)
+
+    exp.flush()
+
+    assert attempts == 3
+    assert len(transport.requests) == 3
+    assert waits[0] == pytest.approx(2.0)
+    assert 1.0 <= waits[1] <= 3.5
+
+
+def test_429_bounded_retries_stops_and_logs(capsys, monkeypatch):
+    waits: List[float] = []
+    transport = RecordingTransport(
+        lambda r: httpx.Response(429, headers={"Retry-After": "120"}, text="rate limited")
+    )
+    collector = SpanCollector()
+    collector.add(_make_span())
+    exp = _make_exporter(
+        transport,
+        collector=collector,
+        max_retries=2,
+        base_backoff=0.1,
+        max_retry_after=5.0,
+    )
+    monkeypatch.setattr(exp._stop_event, "wait", lambda timeout: waits.append(timeout) or False)
+
+    exp.flush()
+
+    assert len(transport.requests) == 3
+    assert waits == [5.0, 5.0]
+    assert collector.get_all() == []
+    captured = capsys.readouterr()
+    assert "agentreplay: ingest returned 429" in captured.err
+
+
+def test_429_without_retry_after_uses_exponential_backoff(monkeypatch):
+    waits: List[float] = []
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 3:
+            hdrs = {"Retry-After": "0"} if attempts == 2 else {}
+            return httpx.Response(429, headers=hdrs, text="busy")
+        return httpx.Response(202)
+
+    transport = RecordingTransport(handler)
+    collector = SpanCollector()
+    collector.add(_make_span())
+    exp = _make_exporter(
+        transport,
+        collector=collector,
+        max_retries=3,
+        base_backoff=0.2,
+        max_retry_after=1.0,
+    )
+    monkeypatch.setattr(exp._stop_event, "wait", lambda timeout: waits.append(timeout) or False)
+
+    exp.flush()
+
+    assert attempts == 4
+    assert len(waits) == 3
+    assert 0.2 <= waits[0] <= 0.25
+    assert 0.4 <= waits[1] <= 0.5
+    assert 0.8 <= waits[2] <= 1.0
+
+
+@pytest.mark.parametrize("status_code", [400, 401, 403, 422, 500, 503])
+def test_non_429_http_errors_are_not_retried(status_code, capsys, monkeypatch):
+    waits: List[float] = []
+    transport = RecordingTransport(lambda r: httpx.Response(status_code, text="err"))
+    collector = SpanCollector()
+    collector.add(_make_span())
+    exp = _make_exporter(transport, collector=collector, max_retries=3)
+    monkeypatch.setattr(exp._stop_event, "wait", lambda timeout: waits.append(timeout) or False)
+
+    exp.flush()
+
+    assert len(transport.requests) == 1
+    assert waits == []
+    captured = capsys.readouterr()
+    assert f"agentreplay: ingest returned {status_code}" in captured.err
+
+
+def test_429_aborts_retry_when_stopped(capsys):
+    transport = RecordingTransport(lambda r: httpx.Response(429, headers={"Retry-After": "30"}, text="busy"))
+    collector = SpanCollector()
+    collector.add(_make_span())
+    exp = _make_exporter(transport, collector=collector, max_retries=3)
+    exp._stop_event.set()
+
+    exp.flush()
+
+    assert len(transport.requests) == 1
+    captured = capsys.readouterr()
+    assert "agentreplay: ingest returned 429" in captured.err

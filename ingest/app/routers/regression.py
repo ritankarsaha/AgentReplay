@@ -2,16 +2,28 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import crud
-from ..assertion_spec import AssertionSpecNotConfigured, RunNotClassifiedError
+from ..assertion_spec import (
+    AssertionSpecNotConfigured,
+    RunNotClassifiedError,
+    assertion_spec_max_tokens_for,
+    assertion_spec_model_for,
+    assertion_spec_prompt_chars,
+)
 from ..config import get_settings
 from ..db import get_db
-from ..deps import get_current_project
+from ..deps import (
+    check_api_rate_limit,
+    get_current_project,
+    get_rate_limiter,
+    get_spend_guard,
+    llm_budget_guard,
+)
 from ..models import Project
-from ..security import rate_limiter
+from ..rate_limit import RedisRateLimiter
 from ..regression import (
     InvalidStatusTransition,
     apply_status_transition,
@@ -30,6 +42,7 @@ from ..schemas import (
     regression_case_to_out,
     test_result_to_out,
 )
+from ..spend import DailySpendGuard
 from ..testgen import EntrypointFormatError
 
 router = APIRouter(tags=["regression"])
@@ -39,9 +52,12 @@ router = APIRouter(tags=["regression"])
     "/v1/regression-cases", response_model=RegressionCaseOut, status_code=status.HTTP_201_CREATED
 )
 async def register_case(
+    request: Request,
     body: RegisterCaseRequest,
     project: Project = Depends(get_current_project),
     db: AsyncSession = Depends(get_db),
+    limiter: RedisRateLimiter = Depends(get_rate_limiter),
+    spend_guard: DailySpendGuard = Depends(get_spend_guard),
 ) -> RegressionCaseOut:
     """Promote a recorded run's failure into a `proposed` regression case.
 
@@ -52,21 +68,46 @@ async def register_case(
     run = await crud.get_run_with_spans(db, project_id=project.id, run_id=body.run_id)
     if run is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
-    rate_limiter.check(
-        f"llm:{project.id}", limit=get_settings().llm_rate_limit_per_hour,
-        window_seconds=3600, label="LLM-backed requests",
-    )
+    settings = get_settings()
+    await check_api_rate_limit(request=request, project=project, limiter=limiter, settings=settings)
+    needs_llm = (run.diagnosis or {}).get("assertion_spec") is None
 
     try:
-        case = await create_case_from_run(
-            run,
-            db,
-            get_settings(),
-            entrypoint=body.entrypoint,
-            title=body.title,
-            priority=body.priority,
-            created_by=body.created_by,
-        )
+        if needs_llm:
+            async with llm_budget_guard(
+                request=request,
+                project=project,
+                limiter=limiter,
+                spend_guard=spend_guard,
+                settings=settings,
+                model=assertion_spec_model_for(settings),
+                prompt_chars=assertion_spec_prompt_chars(run),
+                max_output_tokens=assertion_spec_max_tokens_for(settings),
+            ) as budget:
+                case = await create_case_from_run(
+                    run,
+                    db,
+                    settings,
+                    entrypoint=body.entrypoint,
+                    title=body.title,
+                    priority=body.priority,
+                    created_by=body.created_by,
+                )
+                if isinstance(case.assertion_spec, dict):
+                    budget.record_usage(
+                        case.assertion_spec.get("usage"),
+                        model=case.assertion_spec.get("model"),
+                    )
+        else:
+            case = await create_case_from_run(
+                run,
+                db,
+                settings,
+                entrypoint=body.entrypoint,
+                title=body.title,
+                priority=body.priority,
+                created_by=body.created_by,
+            )
     except EntrypointFormatError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
     except RunNotClassifiedError as exc:

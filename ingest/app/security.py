@@ -9,13 +9,14 @@ latency to every ingest request.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import secrets
-import threading
-import time
-from collections import defaultdict, deque
-from typing import Deque, Dict, Tuple
+from typing import Iterable, Optional, Sequence, Tuple, Union
 
-from fastapi import HTTPException, status
+from fastapi import Request
+
+from .rate_limit import RedisRateLimiter
+from .spend import DailySpendGuard
 
 KEY_PREFIX_LEN = 11  # "ar_" + 8 chars: enough to recognise a key in a UI, useless to attackers
 
@@ -34,37 +35,96 @@ def generate_project_id() -> str:
     return f"proj_{secrets.token_hex(6)}"
 
 
-class RateLimiter:
-    """Sliding-window limiter keyed by an arbitrary string.
+IPNetwork = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
+IPAddr = Union[ipaddress.IPv4Address, ipaddress.IPv6Address]
 
-    In-process only: with N uvicorn workers/machines the effective limit is
-    N x the configured one. That's an accepted v1 tradeoff (abuse brake, not
-    billing-grade metering); swap the storage for Redis (already a
-    dependency for Celery) if exact global limits are needed.
-    """
 
-    def __init__(self) -> None:
-        self._hits: Dict[str, Deque[float]] = defaultdict(deque)
-        self._lock = threading.Lock()
+def _normalize_ip(raw: str) -> Optional[IPAddr]:
+    text = raw.strip()
+    if not text:
+        return None
+    if text.startswith("[") and "]" in text:
+        text = text[1 : text.index("]")]
+    elif text.count(":") == 1 and "." in text:
+        text = text.split(":", 1)[0]
+    try:
+        addr = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped
+    return addr
 
-    def check(self, key: str, *, limit: int, window_seconds: float, label: str = "requests") -> None:
-        now = time.monotonic()
-        with self._lock:
-            hits = self._hits[key]
-            while hits and now - hits[0] > window_seconds:
-                hits.popleft()
-            if len(hits) >= limit:
-                retry_after = max(1, int(window_seconds - (now - hits[0])))
-                raise HTTPException(
-                    status.HTTP_429_TOO_MANY_REQUESTS,
-                    f"Rate limit exceeded ({limit} {label} per {int(window_seconds)}s)",
-                    headers={"Retry-After": str(retry_after)},
+
+def _parse_trusted_proxies(trusted_proxies: Union[str, Sequence[str], Iterable[str]]) -> list[IPNetwork]:
+    if isinstance(trusted_proxies, str):
+        items = [part.strip() for part in trusted_proxies.split(",") if part.strip()]
+    else:
+        items = [str(part).strip() for part in trusted_proxies if str(part).strip()]
+    networks: list[IPNetwork] = []
+    for item in items:
+        try:
+            net = ipaddress.ip_network(item, strict=False)
+        except ValueError:
+            continue
+        if isinstance(net, ipaddress.IPv6Network) and net.network_address.ipv4_mapped is not None:
+            if net.prefixlen >= 96:
+                net = ipaddress.ip_network(
+                    (net.network_address.ipv4_mapped, net.prefixlen - 96), strict=False
                 )
-            hits.append(now)
+            else:
+                continue
+        networks.append(net)
+    return networks
 
-    def reset(self) -> None:
-        with self._lock:
-            self._hits.clear()
+
+def _is_trusted(addr: IPAddr, networks: Sequence[IPNetwork]) -> bool:
+    return any(addr in net for net in networks)
 
 
-rate_limiter = RateLimiter()
+def extract_client_ip(
+    request: Optional[Request],
+    trusted_proxies: Union[str, Sequence[str], Iterable[str]] = "",
+) -> str:
+    if request is None or request.client is None or not request.client.host:
+        return "unknown"
+    raw_peer = request.client.host
+    peer_addr = _normalize_ip(raw_peer)
+    if peer_addr is None:
+        return raw_peer.strip() or "unknown"
+
+    networks = _parse_trusted_proxies(trusted_proxies)
+    if not networks or not _is_trusted(peer_addr, networks):
+        return str(peer_addr)
+
+    xff_values = request.headers.getlist("x-forwarded-for") if hasattr(request.headers, "getlist") else []
+    if not xff_values:
+        single_xff = request.headers.get("x-forwarded-for")
+        if single_xff:
+            xff_values = [single_xff]
+
+    if xff_values:
+        hops: list[str] = []
+        for header_val in xff_values:
+            hops.extend(part.strip() for part in header_val.split(",") if part.strip())
+        for raw_hop in reversed(hops):
+            hop_addr = _normalize_ip(raw_hop)
+            if hop_addr is None:
+                return str(peer_addr)
+            if not _is_trusted(hop_addr, networks):
+                return str(hop_addr)
+        first_hop = _normalize_ip(hops[0]) if hops else None
+        return str(first_hop or peer_addr)
+
+    real_ip = request.headers.get("x-real-ip")
+    if real_ip:
+        real_addr = _normalize_ip(real_ip)
+        if real_addr is not None:
+            return str(real_addr)
+
+    return str(peer_addr)
+
+
+RateLimiter = RedisRateLimiter
+rate_limiter = RedisRateLimiter()
+spend_guard = DailySpendGuard()

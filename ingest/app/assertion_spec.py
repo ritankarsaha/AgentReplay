@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .classifier import build_trace_summary
 from .config import Settings
 from .models import Run
+from .pricing import ProviderResponseError, extract_provider_usage
 
 ASSERTION_SPEC_TOOL_NAME = "generate_assertion_spec"
 
@@ -243,8 +244,14 @@ def generate_with_anthropic(
             {"role": "user", "content": _build_user_message(trace_summary, diagnosis_text, failure_class)}
         ],
     )
-    tool_use = next(block for block in response.content if block.type == "tool_use")
-    return _result_from_tool_input(tool_use.input, model=model)
+    usage = extract_provider_usage(getattr(response, "usage", None), model)
+    try:
+        tool_use = next(block for block in response.content if block.type == "tool_use")
+        return _result_from_tool_input(tool_use.input, model=model, usage=usage)
+    except Exception as exc:
+        raise ProviderResponseError(
+            f"Anthropic returned unusable assertion spec response: {exc}", usage=usage
+        ) from exc
 
 
 def generate_with_nim(
@@ -284,9 +291,15 @@ def generate_with_nim(
             {"role": "user", "content": _build_user_message(trace_summary, diagnosis_text, failure_class)},
         ],
     )
-    tool_call = response.choices[0].message.tool_calls[0]
-    arguments = json.loads(tool_call.function.arguments)
-    return _result_from_tool_input(arguments, model=model)
+    usage = extract_provider_usage(getattr(response, "usage", None), model)
+    try:
+        tool_call = response.choices[0].message.tool_calls[0]
+        arguments = json.loads(tool_call.function.arguments)
+        return _result_from_tool_input(arguments, model=model, usage=usage)
+    except Exception as exc:
+        raise ProviderResponseError(
+            f"NIM returned unusable assertion spec response: {exc}", usage=usage
+        ) from exc
 
 
 def generate_with_meta(
@@ -313,6 +326,31 @@ def generate_with_meta(
         parameters=_tool_input_schema(),
     )
     return _result_from_tool_input(result.arguments, model=model, usage=result.usage_dict())
+
+
+def assertion_spec_model_for(settings: Settings) -> str:
+    if settings.assertion_spec_backend == "nim":
+        return settings.assertion_spec_nim_model
+    if settings.assertion_spec_backend == "meta":
+        return settings.meta_model
+    return settings.anthropic_model
+
+
+def assertion_spec_max_tokens_for(settings: Settings) -> int:
+    if settings.assertion_spec_backend == "meta":
+        from .meta import DEFAULT_MAX_TOKENS
+
+        return DEFAULT_MAX_TOKENS
+    return 1024
+
+
+def assertion_spec_prompt_chars(run: Run, trace_summary: Optional[str] = None) -> int:
+    summary = trace_summary if trace_summary is not None else build_trace_summary(run, run.spans)
+    diagnosis = run.diagnosis or {}
+    diagnosis_text = str(diagnosis.get("text") or "")
+    user_msg = _build_user_message(summary, diagnosis_text, run.failure_class)
+    tool_chars = len(json.dumps(_tool_input_schema()))
+    return len(_system_prompt()) + len(user_msg) + tool_chars
 
 
 def generate_assertion_spec(

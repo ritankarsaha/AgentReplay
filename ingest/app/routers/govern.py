@@ -4,16 +4,28 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import crud
-from ..classifier import CLASSIFIABLE_STATUSES, classify_run_async
+from ..classifier import (
+    CLASSIFIABLE_STATUSES,
+    classify_run_async,
+    classifier_max_tokens_for,
+    classifier_model_for,
+    classifier_prompt_chars,
+)
 from ..config import Settings, get_settings
 from ..db import get_db
-from ..deps import get_current_project
+from ..deps import (
+    check_api_rate_limit,
+    get_current_project,
+    get_rate_limiter,
+    get_spend_guard,
+    llm_budget_guard,
+)
 from ..manifests import agent_id_for, verify_manifest_signature
 from ..models import (
     AccessToken,
@@ -29,6 +41,8 @@ from ..models import (
     TestResult,
     TrustScore,
 )
+from ..rate_limit import RedisRateLimiter
+from ..spend import DailySpendGuard
 
 router = APIRouter(tags=["govern"])
 
@@ -412,10 +426,13 @@ async def merge_incident_details(
 
 @router.post("/v1/incidents/{incident_id}/classify", response_model=ClassifyOut)
 async def classify_incident_run(
+    request: Request,
     incident_id: str,
     project: Project = Depends(get_current_project),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
+    limiter: RedisRateLimiter = Depends(get_rate_limiter),
+    spend_guard: DailySpendGuard = Depends(get_spend_guard),
 ) -> ClassifyOut:
     """Classify the incident's run now (idempotent). 503 if no classifier backend is configured."""
     incident = await _incident_or_404(db, project, incident_id)
@@ -424,8 +441,28 @@ async def classify_incident_run(
         raise HTTPException(status.HTTP_409_CONFLICT, "Run is not in a classifiable state")
     if not settings.classifier_configured:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "No classifier backend is configured")
-    await classify_run_async(run.id, db, settings)
-    await db.refresh(run)
+    await check_api_rate_limit(request=request, project=project, limiter=limiter, settings=settings)
+    if run.classification_status != "done":
+        async with llm_budget_guard(
+            request=request,
+            project=project,
+            limiter=limiter,
+            spend_guard=spend_guard,
+            settings=settings,
+            model=classifier_model_for(settings),
+            prompt_chars=classifier_prompt_chars(run),
+            max_output_tokens=classifier_max_tokens_for(settings),
+        ) as budget:
+            await classify_run_async(run.id, db, settings)
+            await db.refresh(run)
+            if isinstance(run.diagnosis, dict):
+                budget.record_usage(
+                    run.diagnosis.get("usage"),
+                    model=run.diagnosis.get("model"),
+                )
+    else:
+        await classify_run_async(run.id, db, settings)
+        await db.refresh(run)
     return ClassifyOut(
         run_id=run.id,
         classification_status=run.classification_status,

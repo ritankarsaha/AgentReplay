@@ -28,7 +28,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from . import crud
 from .config import Settings
 from .mast import MAST_CATEGORY_KEYS, render_taxonomy_for_prompt
-from .models import Run, SpanModel
+from .models import Project, Run, SpanModel
+from .pricing import (
+    ProviderResponseError,
+    extract_provider_usage,
+    is_model_priced,
+    parse_extra_prices,
+    reservation_amount_usd,
+    usage_cost_usd,
+)
+from .quotas import quota_for_project
+from .spend import (
+    DailySpendGuard,
+    SpendExceededError,
+    SpendReservation,
+    SpendUnavailableError,
+    UnpricedCallLimitExceededError,
+    UnpricedModelError,
+)
 
 CLASSIFY_TOOL_NAME = "classify_failure"
 CLASSIFIABLE_STATUSES = ("failure", "halted")
@@ -183,8 +200,14 @@ def classify_with_anthropic(trace_summary: str, *, api_key: str, model: str) -> 
         tool_choice={"type": "tool", "name": CLASSIFY_TOOL_NAME},
         messages=[{"role": "user", "content": trace_summary}],
     )
-    tool_use = next(block for block in response.content if block.type == "tool_use")
-    return _result_from_tool_input(tool_use.input, model=model, backend="sonnet")
+    usage = extract_provider_usage(getattr(response, "usage", None), model)
+    try:
+        tool_use = next(block for block in response.content if block.type == "tool_use")
+        return _result_from_tool_input(tool_use.input, model=model, backend="sonnet", usage=usage)
+    except Exception as exc:
+        raise ProviderResponseError(
+            f"Anthropic returned unusable classifier response: {exc}", usage=usage
+        ) from exc
 
 
 def classify_with_nim(
@@ -212,9 +235,15 @@ def classify_with_nim(
             {"role": "user", "content": trace_summary},
         ],
     )
-    tool_call = response.choices[0].message.tool_calls[0]
-    arguments = json.loads(tool_call.function.arguments)
-    return _result_from_tool_input(arguments, model=model, backend="nim")
+    usage = extract_provider_usage(getattr(response, "usage", None), model)
+    try:
+        tool_call = response.choices[0].message.tool_calls[0]
+        arguments = json.loads(tool_call.function.arguments)
+        return _result_from_tool_input(arguments, model=model, backend="nim", usage=usage)
+    except Exception as exc:
+        raise ProviderResponseError(
+            f"NIM returned unusable classifier response: {exc}", usage=usage
+        ) from exc
 
 
 def classify_with_meta(
@@ -235,6 +264,28 @@ def classify_with_meta(
     return _result_from_tool_input(
         result.arguments, model=model, backend="meta", usage=result.usage_dict()
     )
+
+
+def classifier_model_for(settings: Settings) -> str:
+    if settings.classifier_backend == "nim":
+        return settings.nim_model
+    if settings.classifier_backend == "meta":
+        return settings.meta_model
+    return settings.anthropic_model
+
+
+def classifier_max_tokens_for(settings: Settings) -> int:
+    if settings.classifier_backend == "meta":
+        from .meta import DEFAULT_MAX_TOKENS
+
+        return DEFAULT_MAX_TOKENS
+    return 1024
+
+
+def classifier_prompt_chars(run: Run, trace_summary: Optional[str] = None) -> int:
+    summary = trace_summary if trace_summary is not None else build_trace_summary(run, run.spans)
+    tool_chars = len(json.dumps(_tool_input_schema()))
+    return len(_system_prompt()) + len(summary) + tool_chars
 
 
 def classify_trace(trace_summary: str, settings: Settings) -> ClassificationResult:
@@ -272,6 +323,7 @@ async def classify_run_async(
     settings: Settings,
     *,
     classify_fn: Callable[[str, Settings], ClassificationResult] = classify_trace,
+    spend_guard: Optional[DailySpendGuard] = None,
 ) -> None:
     """Classify one run and persist the result. Idempotent and safe to call repeatedly.
 
@@ -289,18 +341,90 @@ async def classify_run_async(
         return
 
     trace_summary = build_trace_summary(run, run.spans)
+    extra_prices = parse_extra_prices(settings.model_prices_json)
+    model_name = classifier_model_for(settings)
+    reservation: Optional[SpendReservation] = None
 
+    if spend_guard is not None:
+        project = await session.get(Project, run.project_id)
+        quota = quota_for_project(project, settings)
+        is_unpriced = not is_model_priced(model_name, extra_prices=extra_prices)
+        reserve_usd = reservation_amount_usd(
+            classifier_prompt_chars(run, trace_summary),
+            model_name,
+            reserve_output_tokens=classifier_max_tokens_for(settings),
+            fallback_reserve_usd=settings.llm_spend_reserve_usd,
+            extra_prices=extra_prices,
+        )
+        try:
+            reservation = await spend_guard.reserve(
+                project_id=run.project_id,
+                cap_usd=quota.llm_daily_spend_cap_usd,
+                reserve_usd=reserve_usd,
+                is_unpriced=is_unpriced,
+                unpriced_call_cap=quota.llm_daily_unpriced_call_cap,
+                model=model_name,
+                settings=settings,
+            )
+        except (
+            SpendExceededError,
+            SpendUnavailableError,
+            UnpricedCallLimitExceededError,
+            UnpricedModelError,
+        ) as exc:
+            run.classification_status = "error"
+            run.diagnosis = {
+                "error": str(exc),
+                "backend": settings.classifier_backend,
+                "attempted_at": datetime.now(timezone.utc).isoformat(),
+            }
+            await session.commit()
+            return
+
+    actual_cost_usd: Optional[float] = None
+    provider_called = False
     try:
-        result = await asyncio.to_thread(classify_fn, trace_summary, settings)
-    except Exception as exc:
-        run.classification_status = "error"
-        run.diagnosis = {
-            "error": str(exc),
-            "backend": settings.classifier_backend,
-            "attempted_at": datetime.now(timezone.utc).isoformat(),
-        }
-        await session.commit()
-        return
+        try:
+            result = await asyncio.to_thread(classify_fn, trace_summary, settings)
+        except ClassifierNotConfigured as exc:
+            provider_called = False
+            run.classification_status = "error"
+            run.diagnosis = {
+                "error": str(exc),
+                "backend": settings.classifier_backend,
+                "attempted_at": datetime.now(timezone.utc).isoformat(),
+            }
+            await session.commit()
+            return
+        except Exception as exc:
+            provider_called = True
+            exc_usage = getattr(exc, "usage", None)
+            if exc_usage:
+                actual_cost_usd = usage_cost_usd(exc_usage, model_name, extra_prices=extra_prices)
+            run.classification_status = "error"
+            run.diagnosis = {
+                "error": str(exc),
+                "backend": settings.classifier_backend,
+                **({"usage": exc_usage} if exc_usage else {}),
+                "attempted_at": datetime.now(timezone.utc).isoformat(),
+            }
+            await session.commit()
+            return
+        except BaseException:
+            provider_called = True
+            raise
+        provider_called = True
+        actual_cost_usd = usage_cost_usd(result.usage, result.model, extra_prices=extra_prices)
+    finally:
+        if spend_guard is not None and reservation is not None:
+            await asyncio.shield(
+                spend_guard.settle(
+                    reservation,
+                    actual_cost_usd,
+                    provider_called=provider_called,
+                    settings=settings,
+                )
+            )
 
     # A hallucinated span id is a real risk with any LLM-generated reference
     # — only trust `culprit_span_id` if it's an id that actually exists on

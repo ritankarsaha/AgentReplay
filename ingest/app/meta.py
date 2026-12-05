@@ -21,6 +21,10 @@ REQUEST_TIMEOUT_S = 120.0
 class MetaResponseError(Exception):
     """No usable structured output from the model."""
 
+    def __init__(self, message: str, *, usage: Optional[dict] = None) -> None:
+        super().__init__(message)
+        self.usage = usage
+
 
 @dataclass
 class MetaToolResult:
@@ -28,15 +32,19 @@ class MetaToolResult:
     prompt_tokens: int
     completion_tokens: int
     reasoning_tokens: int
-    cost_usd: float
+    cost_usd: Optional[float]
 
-    def usage_dict(self) -> dict:
-        return {
+    def usage_dict(self) -> Optional[dict]:
+        if not (self.prompt_tokens or self.completion_tokens) and self.cost_usd is None:
+            return None
+        payload: dict[str, Any] = {
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
             "reasoning_tokens": self.reasoning_tokens,
-            "cost_usd": self.cost_usd,
         }
+        if self.cost_usd is not None:
+            payload["cost_usd"] = self.cost_usd
+        return payload
 
 
 _JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
@@ -103,21 +111,37 @@ def call_meta_tool(
                 break
     if arguments is None:
         arguments = _parse_json_object(message.content)
-    if arguments is None:
-        finish = response.choices[0].finish_reason
-        raise MetaResponseError(
-            f"{model} returned no `{tool_name}` call or JSON object (finish_reason={finish})"
-        )
-
     usage: Any = response.usage
     prompt_tokens = getattr(usage, "prompt_tokens", 0) or 0
     completion_tokens = getattr(usage, "completion_tokens", 0) or 0
     details = getattr(usage, "completion_tokens_details", None)
     reasoning_tokens = getattr(details, "reasoning_tokens", 0) or 0
+    cost_usd: Optional[float]
+    usage_payload: Optional[dict]
+    if usage is not None and (prompt_tokens or completion_tokens):
+        cost_usd = estimate_cost_usd(prompt_tokens, completion_tokens, model)
+        usage_payload = {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "reasoning_tokens": reasoning_tokens,
+        }
+        if cost_usd is not None:
+            usage_payload["cost_usd"] = cost_usd
+    else:
+        cost_usd = None
+        usage_payload = None
+
+    if arguments is None:
+        finish = response.choices[0].finish_reason
+        raise MetaResponseError(
+            f"{model} returned no `{tool_name}` call or JSON object (finish_reason={finish})",
+            usage=usage_payload,
+        )
+
     return MetaToolResult(
         arguments=arguments,
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
         reasoning_tokens=reasoning_tokens,
-        cost_usd=estimate_cost_usd(prompt_tokens, completion_tokens, model) or 0.0,
+        cost_usd=cost_usd,
     )

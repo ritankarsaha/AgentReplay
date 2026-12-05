@@ -28,6 +28,7 @@ class Project(Base):
     api_key_hash: Mapped[str] = mapped_column(String, nullable=False, unique=True, index=True)
     api_key_prefix: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     owner_email: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    plan: Mapped[Optional[str]] = mapped_column(String, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

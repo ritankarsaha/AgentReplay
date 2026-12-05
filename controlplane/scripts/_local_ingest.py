@@ -41,6 +41,7 @@ class LocalIngest:
             "AGENTREPLAY_INGEST_ENVIRONMENT": "development",
             "AGENTREPLAY_INGEST_CLASSIFIER_BACKEND": "none",
             "AGENTREPLAY_INGEST_LLM_RATE_LIMIT_PER_HOUR": "1000",
+            "AGENTREPLAY_INGEST_RATE_LIMIT_FAILURE_POLICY": "fail_open",
             **self._extra_env,
         }
         self._proc = subprocess.Popen(

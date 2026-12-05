@@ -15,6 +15,7 @@ from .celery_app import celery_app
 from .classifier import classify_run_async
 from .config import get_settings
 from .db import make_engine, make_session_factory
+from .spend import DailySpendGuard
 
 
 async def _run(run_id: str) -> None:
@@ -33,11 +34,16 @@ async def _run(run_id: str) -> None:
     """
     settings = get_settings()
     engine = make_engine(settings.database_url, ssl_mode=settings.database_ssl_mode)
+    guard = DailySpendGuard(
+        redis_url=settings.redis_url,
+        socket_timeout=settings.rate_limit_redis_timeout_s,
+    )
     try:
         session_factory = make_session_factory(engine)
         async with session_factory() as session:
-            await classify_run_async(run_id, session, settings)
+            await classify_run_async(run_id, session, settings, spend_guard=guard)
     finally:
+        await guard.aclose()
         await engine.dispose()
 
 
