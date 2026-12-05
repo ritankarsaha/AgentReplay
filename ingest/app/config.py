@@ -86,6 +86,13 @@ class Settings(BaseSettings):
     assertion_spec_nim_model: str = DEFAULT_ASSERTION_SPEC_NIM_MODEL
     assertion_spec_meta_api_key: Optional[str] = None
 
+    # Readiness & observability (issue #107 / #82).
+    readyz_timeout_seconds: float = 3.0
+    log_level: str = "INFO"
+    log_format: str = "json"
+    sentry_dsn: Optional[str] = None
+    sentry_traces_sample_rate: float = 0.0
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]

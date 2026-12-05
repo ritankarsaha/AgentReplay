@@ -54,13 +54,27 @@ The `agentreplay` name must be available on PyPI -- check before you build
 anything around it. Until published, `pip install agentreplay` in the docs and
 dashboard will fail.
 
-## 5. Known operational limits
+## 5. Monitoring, worker sizing, and operational limits
 
+- **Health vs. readiness**: `GET /healthz` checks process liveness only (used by
+  Fly's internal HTTP check). Point external uptime monitors and alerting at
+  `GET /readyz`, which executes `SELECT 1` against Postgres (with a `3s` timeout
+  by default) and returns `503` if the database is paused or unreachable.
+- **Structured logs and error tracking**: `ingest` emits single-line JSON logs
+  with `request_id` (`X-Request-Id` header) without logging PII or span
+  payloads. Set `AGENTREPLAY_INGEST_SENTRY_DSN` (with
+  `agentreplay-ingest[observability]`) for Sentry error tracking.
+- **Worker memory floor**: Keep the Celery `worker` VM at **`512mb` minimum**
+  (already set in `ingest/fly.toml`). At `256mb`, the Celery prefork parent plus
+  the `agentreplay.classify_run` child process OOMs.
+- **Database tier & backups**: Free-tier Postgres instances that auto-pause
+  after inactivity take every DB-touching route down with 500s; use an always-on
+  paid tier with PITR and automated daily backups. See
+  [docs/incident-response.md](incident-response.md) for backup restore
+  rehearsal steps and incident-response playbooks.
 - Rate limits are in-process: with N Fly machines the real limit is N x the
   configured one. Move the counters to Redis if you need exact limits.
 - Open signup (any Google account) is on unless `AUTH_ALLOWED_EMAILS` is set.
   Set it for a private beta.
-- Supabase free tier auto-pauses after inactivity and takes every route down;
-  use a paid plan for a public service.
 - LLM-backed features (classification, test generation) cost you money per
   call; the per-project hourly cap is the only brake.

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import sys
-
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,11 +8,13 @@ from ..config import get_settings
 from ..db import get_db
 from ..deps import get_current_project
 from ..models import Project
+from ..observability import get_logger
 from ..security import rate_limiter
 from ..schemas import IngestResponse, SpanBatchIn
 from ..tasks import enqueue_classification
 
 router = APIRouter(tags=["spans"])
+logger = get_logger("routers.spans")
 
 
 @router.post("/v1/spans", response_model=IngestResponse, status_code=status.HTTP_202_ACCEPTED)
@@ -68,9 +68,13 @@ async def ingest_spans(
             except Exception as exc:
                 # Enqueueing must never fail the ingest request itself — a
                 # down Redis broker shouldn't take down span ingestion too.
-                print(
-                    f"agentreplay-ingest: failed to enqueue classification for {run_id}: {exc}",
-                    file=sys.stderr,
+                logger.warning(
+                    "Failed to enqueue classification",
+                    extra={
+                        "event": "classification.enqueue_failed",
+                        "run_id": run_id,
+                        "error_type": type(exc).__name__,
+                    },
                 )
 
     return IngestResponse(accepted=accepted)
