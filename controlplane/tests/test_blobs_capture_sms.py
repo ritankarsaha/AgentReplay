@@ -59,6 +59,20 @@ def test_find_browser_respects_explicit_path(tmp_path, monkeypatch):
     assert capture.find_browser() is None
 
 
+def test_find_browser_checks_windows_standard_install_paths(tmp_path, monkeypatch):
+    monkeypatch.delenv("AGENTREPLAY_CHROME", raising=False)
+    monkeypatch.setattr(capture.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(capture.os, "name", "nt")
+    local_app = tmp_path / "LocalAppData"
+    chrome = local_app / "Google" / "Chrome" / "Application" / "chrome.exe"
+    chrome.parent.mkdir(parents=True)
+    chrome.write_text("")
+    monkeypatch.delenv("ProgramFiles", raising=False)
+    monkeypatch.delenv("ProgramFiles(x86)", raising=False)
+    monkeypatch.setenv("LocalAppData", str(local_app))
+    assert capture.find_browser() == str(chrome)
+
+
 def test_sms_gateway_records_message_spans_labeled_simulated(recorded):
     agentreplay.init(api_key="k", project_id="p")
     gateway = SmsGateway()

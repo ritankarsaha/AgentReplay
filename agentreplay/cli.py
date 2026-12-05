@@ -495,7 +495,7 @@ def _cmd_ci_gate(args: argparse.Namespace) -> int:
     print(f"\n{report_md}\n")
 
     if args.output:
-        Path(args.output).write_text(report_md)
+        Path(args.output).write_text(report_md, encoding="utf-8")
         print(f"agentreplay: wrote report to {args.output}")
 
     for err in outcome.report_errors:

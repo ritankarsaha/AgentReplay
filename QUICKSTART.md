@@ -226,8 +226,9 @@ govern("support-bot",
 ```
 
 `govern()` is safe to call on every start: the agent's Ed25519 key lives in
-`~/.agentreplay/agents/<name>.json` (mode 0600, never uploaded; or set
-`AGENTREPLAY_AGENT_PRIVATE_KEY` in containers), a new manifest version is only
+`~/.agentreplay/agents/<name>.json` (`%USERPROFILE%\.agentreplay\agents\<name>.json`
+on Windows; mode 0600 on Unix or user-profile ACLs on Windows, never uploaded — or
+set `AGENTREPLAY_AGENT_PRIVATE_KEY` in containers), a new manifest version is only
 published when the scope changes. Only tools wrapped by `@agentreplay.tool` (or the
 LangChain/CrewAI auto-wrap) can be enforced, and `allowed_tools` must use the recorded
 tool names. `agentreplay agent revoke <agent_id> <version>` stops running agents within seconds.

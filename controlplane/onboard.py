@@ -15,7 +15,8 @@
 
 What it does, idempotently (safe to call on every process start):
   1. loads this agent's Ed25519 key from `~/.agentreplay/agents/<name>.json`
-     (generated on first use, mode 0600; the PRIVATE key never leaves the machine);
+     (generated on first use, mode 0600 on Unix or user-profile ACLs on Windows;
+     the PRIVATE key never leaves the machine);
   2. registers the public key with your project;
   3. publishes a new signed manifest version only when the tools/constraints
      changed (or the current one is about to expire), otherwise reuses it;
@@ -78,14 +79,14 @@ def load_or_create_keypair(name: str, *, directory: Optional[Path] = None) -> Ke
     safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in name) or "agent"
     path = (directory or keys_dir()) / f"{safe}.json"
     if path.exists():
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         return KeyPair(private_key=data["private_key"], public_key=data["public_key"])
     from .govern import generate_keypair
 
     pair = generate_keypair()
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, stat.S_IRUSR | stat.S_IWUSR)
-    with os.fdopen(fd, "w") as fh:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
         json.dump({"name": name, "private_key": pair.private_key, "public_key": pair.public_key}, fh)
     return pair
 

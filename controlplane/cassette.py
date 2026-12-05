@@ -54,14 +54,14 @@ class Cassette:
     def _load(self) -> Dict[str, Dict[str, Any]]:
         if self.path is None or not self.path.exists():
             return {}
-        return json.loads(self.path.read_text()).get("entries", {})
+        return json.loads(self.path.read_text(encoding="utf-8")).get("entries", {})
 
     def save(self) -> None:
         if self.path is None:
             raise ValueError("cassette has no path")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"version": 1, "entries": dict(sorted(self.entries.items()))}
-        self.path.write_text(json.dumps(payload, indent=1, ensure_ascii=False) + "\n")
+        self.path.write_text(json.dumps(payload, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
 
     def run(
         self,

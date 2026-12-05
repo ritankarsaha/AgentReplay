@@ -13,6 +13,21 @@ CAPTURE_TIMEOUT_S = 30
 _MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 
+def _fallback_browser_paths() -> Tuple[str, ...]:
+    if os.name == "nt":
+        roots = (
+            os.environ.get("ProgramFiles"),
+            os.environ.get("ProgramFiles(x86)"),
+            os.environ.get("LocalAppData"),
+        )
+        return tuple(
+            str(Path(root) / "Google" / "Chrome" / "Application" / "chrome.exe")
+            for root in roots
+            if root
+        )
+    return (_MAC_CHROME,)
+
+
 def find_browser() -> Optional[str]:
     explicit = os.environ.get("AGENTREPLAY_CHROME")
     if explicit:
@@ -21,7 +36,10 @@ def find_browser() -> Optional[str]:
         found = shutil.which(candidate)
         if found:
             return found
-    return _MAC_CHROME if Path(_MAC_CHROME).exists() else None
+    for candidate in _fallback_browser_paths():
+        if Path(candidate).exists():
+            return candidate
+    return None
 
 
 def capture_png(html: str, size: Tuple[int, int] = (900, 560)) -> Optional[bytes]:
