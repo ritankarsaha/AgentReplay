@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import logging
 from typing import AsyncIterator
 
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
 from .config import get_settings
+from .errors import get_request_id
+
+logger = logging.getLogger("agentreplay.ingest")
 
 
 class Base(DeclarativeBase):
@@ -45,5 +49,14 @@ async def get_db() -> AsyncIterator[AsyncSession]:
             yield session
             await session.commit()
         except Exception:
-            await session.rollback()
+            # Never mask the triggering exception (e.g. 503 DB unavailable) if the
+            # connection died before rollback can succeed.
+            try:
+                await session.rollback()
+            except Exception:
+                logger.warning(
+                    "Failed to rollback DB session during cleanup (request_id=%s)",
+                    get_request_id(),
+                    exc_info=True,
+                )
             raise
