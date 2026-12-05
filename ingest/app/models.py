@@ -3,7 +3,19 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, LargeBinary, String, func, true as sa_true
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    LargeBinary,
+    String,
+    UniqueConstraint,
+    func,
+    true as sa_true,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.types import JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -306,3 +318,150 @@ class Blob(Base):
     size: Mapped[int] = mapped_column(Integer, nullable=False)
     data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class GitHubInstallation(Base):
+    __tablename__ = "github_installations"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(String, nullable=False, unique=True, index=True)
+    installation_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    app_id: Mapped[str] = mapped_column(String, nullable=False)
+    account_login: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    account_type: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    repository_selection: Mapped[str] = mapped_column(
+        String, nullable=False, default="selected", server_default="selected"
+    )
+    permissions: Mapped[dict] = mapped_column(
+        JSONVariant, nullable=False, default=dict, server_default="{}"
+    )
+    repositories: Mapped[list] = mapped_column(
+        JSONVariant, nullable=False, default=list, server_default="[]"
+    )
+    status: Mapped[str] = mapped_column(
+        String, nullable=False, default="active", server_default="active"
+    )
+    installed_by_email: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    installed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_by_email: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class GitHubInstallState(Base):
+    __tablename__ = "github_install_states"
+
+    nonce: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    owner_email: Mapped[str] = mapped_column(String, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class GitHubProjectConfig(Base):
+    __tablename__ = "github_project_configs"
+
+    project_id: Mapped[str] = mapped_column(String, primary_key=True)
+    repository_full_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    base_branch: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    test_dir: Mapped[str] = mapped_column(
+        String, nullable=False, default="tests/agentreplay", server_default="tests/agentreplay"
+    )
+    fixture_dir: Mapped[str] = mapped_column(
+        String, nullable=False, default="tests/agentreplay", server_default="tests/agentreplay"
+    )
+    spec_dir: Mapped[str] = mapped_column(
+        String, nullable=False, default="tests/agentreplay/specs", server_default="tests/agentreplay/specs"
+    )
+    test_filename_template: Mapped[str] = mapped_column(
+        String, nullable=False, default="test_{slug}.py", server_default="test_{slug}.py"
+    )
+    fixture_filename_template: Mapped[str] = mapped_column(
+        String, nullable=False, default="fixture_{slug}.py", server_default="fixture_{slug}.py"
+    )
+    spec_filename_template: Mapped[str] = mapped_column(
+        String, nullable=False, default="{slug}.json", server_default="{slug}.json"
+    )
+    branch_name_template: Mapped[str] = mapped_column(
+        String,
+        nullable=False,
+        default="agentreplay/regression-{slug}",
+        server_default="agentreplay/regression-{slug}",
+    )
+    pr_title_template: Mapped[str] = mapped_column(
+        String,
+        nullable=False,
+        default="[AgentReplay] Add regression test for {failure_class} ({run_id})",
+        server_default="[AgentReplay] Add regression test for {failure_class} ({run_id})",
+    )
+    commit_fixture: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=sa_true()
+    )
+    commit_test: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=sa_true()
+    )
+    commit_spec: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=sa_true()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class GeneratedTestPR(Base):
+    __tablename__ = "generated_test_prs"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id",
+            "run_id",
+            "repository_full_name",
+            name="uq_generated_test_prs_project_run_repo",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("runs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    repository_full_name: Mapped[str] = mapped_column(String, nullable=False)
+    branch_name: Mapped[str] = mapped_column(String, nullable=False)
+    base_branch: Mapped[str] = mapped_column(String, nullable=False)
+    pr_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    pr_url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    pr_state: Mapped[str] = mapped_column(
+        String, nullable=False, default="pending", server_default="pending"
+    )
+    entrypoint: Mapped[str] = mapped_column(String, nullable=False)
+    fixture_path: Mapped[str] = mapped_column(String, nullable=False)
+    test_path: Mapped[str] = mapped_column(String, nullable=False)
+    spec_path: Mapped[str] = mapped_column(String, nullable=False)
+    files_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    last_commit_sha: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    last_error: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    created_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class GitHubAuditLog(Base):
+    __tablename__ = "github_audit_logs"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    actor: Mapped[str] = mapped_column(String, nullable=False)
+    action: Mapped[str] = mapped_column(String, nullable=False)
+    installation_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    repository_full_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    details: Mapped[dict] = mapped_column(
+        JSONVariant, nullable=False, default=dict, server_default="{}"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )

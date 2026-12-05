@@ -14,7 +14,7 @@ from . import models
 from .config import get_settings
 from .db import Base, engine
 from .limits import BodySizeLimitMiddleware
-from .routers import account, activity, auth_events, evidence, govern, regression, runs, spans, usage
+from .routers import account, activity, auth_events, evidence, github, govern, regression, runs, spans, usage
 
 
 @asynccontextmanager
@@ -61,6 +61,7 @@ def create_app() -> FastAPI:
     app.include_router(usage.router)
     app.include_router(govern.router)
     app.include_router(evidence.router)
+    app.include_router(github.router)
 
     @app.get("/healthz", tags=["meta"])
     async def healthz() -> dict:

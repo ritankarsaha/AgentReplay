@@ -213,7 +213,7 @@ export async function ingestWrite<T>(
   path: string,
   scope: ViewerScope | null,
   body?: unknown,
-  method: "POST" | "DELETE" | "PATCH" = "POST"
+  method: "POST" | "DELETE" | "PATCH" | "PUT" = "POST"
 ): Promise<T> {
   const { baseUrl, serviceToken } = getConfig();
   const headers = scope
@@ -434,4 +434,179 @@ export function postLoginEvent(event: {
   provider: string;
 }): Promise<LoginEventOut> {
   return ingestWrite<LoginEventOut>("/v1/auth-events", null, event);
+}
+
+export interface GitHubInstallationOut {
+  installation_id: number;
+  app_id: string;
+  account_login: string | null;
+  account_type: string | null;
+  repository_selection: string;
+  permissions: Record<string, string>;
+  has_required_permissions: boolean;
+  missing_permissions: string[];
+  repositories: string[];
+  status: "active" | "pending_approval" | "suspended" | "revoked";
+  installed_by_email: string | null;
+  installed_at: string;
+  revoked_at: string | null;
+  revoked_by_email: string | null;
+  manage_url: string;
+}
+
+export interface GitHubProjectConfig {
+  repository_full_name: string | null;
+  base_branch: string | null;
+  test_dir: string;
+  fixture_dir: string;
+  spec_dir: string;
+  test_filename_template: string;
+  fixture_filename_template: string;
+  spec_filename_template: string;
+  branch_name_template: string;
+  pr_title_template: string;
+  commit_fixture: boolean;
+  commit_test: boolean;
+  commit_spec: boolean;
+}
+
+export interface GitHubStatusOut {
+  app_configured: boolean;
+  app_slug: string | null;
+  installation: GitHubInstallationOut | null;
+  config: GitHubProjectConfig;
+}
+
+export interface GitHubRepoOut {
+  id: number;
+  full_name: string;
+  default_branch: string;
+  private: boolean;
+}
+
+export interface GitHubAuditLogOut {
+  id: string;
+  actor: string;
+  action: string;
+  installation_id: number | null;
+  repository_full_name: string | null;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface GeneratedTestPROut {
+  run_id: string;
+  repository_full_name: string;
+  branch_name: string;
+  base_branch: string;
+  pr_number: number | null;
+  pr_url: string | null;
+  pr_state: string;
+  entrypoint: string;
+  fixture_path: string;
+  test_path: string;
+  spec_path: string;
+  last_commit_sha: string | null;
+  updated_at: string;
+}
+
+export interface OpenTestPRResult extends GeneratedTestPROut {
+  action: "created" | "updated" | "unchanged";
+  files_committed: string[];
+  fixture_filename: string;
+  fixture_source: string;
+  test_filename: string;
+  test_source: string;
+  spec_filename: string;
+  spec_source: string;
+  assertion_spec: AssertionSpec | null;
+  pr_title: string;
+}
+
+export function getGitHubStatus(scope: ViewerScope): Promise<GitHubStatusOut> {
+  return ingestFetch<GitHubStatusOut>("/v1/github/status", scope);
+}
+
+export function postGitHubInstallUrl(scope: ViewerScope): Promise<{ install_url: string }> {
+  return ingestWrite<{ install_url: string }>("/v1/github/install-url", scope, {});
+}
+
+export function postGitHubInstallCallback(
+  scope: ViewerScope,
+  payload: {
+    installation_id: number;
+    setup_action: string;
+    state: string;
+    code?: string;
+  }
+): Promise<GitHubInstallationOut> {
+  return ingestWrite<GitHubInstallationOut>(
+    "/v1/github/installations/callback",
+    scope,
+    payload
+  );
+}
+
+export async function getGitHubRepositories(scope: ViewerScope): Promise<GitHubRepoOut[]> {
+  const data = await ingestFetch<{ repositories: GitHubRepoOut[] }>("/v1/github/repositories", scope);
+  return data.repositories;
+}
+
+export function putGitHubConfig(
+  scope: ViewerScope,
+  config: GitHubProjectConfig
+): Promise<GitHubProjectConfig> {
+  return ingestWrite<GitHubProjectConfig>("/v1/github/config", scope, config, "PUT");
+}
+
+export function postGitHubRevoke(
+  scope: ViewerScope,
+  uninstallOnGithub = false
+): Promise<GitHubInstallationOut> {
+  return ingestWrite<GitHubInstallationOut>("/v1/github/revoke", scope, {
+    uninstall_on_github: uninstallOnGithub,
+  });
+}
+
+export async function getGitHubAuditLogs(
+  scope: ViewerScope,
+  limit = 20
+): Promise<GitHubAuditLogOut[]> {
+  const data = await ingestFetch<{ events: GitHubAuditLogOut[] }>(
+    `/v1/github/audit?limit=${limit}`,
+    scope
+  );
+  return data.events;
+}
+
+export async function getRunPullRequest(
+  scope: ViewerScope,
+  runId: string
+): Promise<GeneratedTestPROut | null> {
+  try {
+    return await ingestFetch<GeneratedTestPROut>(
+      `/v1/runs/${encodeURIComponent(runId)}/pr`,
+      scope
+    );
+  } catch (err) {
+    if (err instanceof NotFoundError) return null;
+    throw err;
+  }
+}
+
+export function postOpenRunPR(
+  scope: ViewerScope,
+  runId: string,
+  payload: {
+    entrypoint: string;
+    repository_full_name?: string;
+    base_branch?: string;
+    viewer_base_url?: string;
+  }
+): Promise<OpenTestPRResult> {
+  return ingestWrite<OpenTestPRResult>(
+    `/v1/runs/${encodeURIComponent(runId)}/open-pr`,
+    scope,
+    payload
+  );
 }

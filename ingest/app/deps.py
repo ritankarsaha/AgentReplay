@@ -36,6 +36,19 @@ class ViewerUser:
     email: str
 
 
+@dataclass
+class ProjectAuthContext:
+    project: Project
+    auth_mode: str
+    viewer_email: Optional[str] = None
+
+    @property
+    def actor(self) -> str:
+        if self.auth_mode == "viewer" and self.viewer_email:
+            return self.viewer_email
+        return "api_key"
+
+
 async def get_viewer_user(
     authorization: Optional[str] = Header(default=None),
     x_viewer_email: Optional[str] = Header(default=None),
@@ -58,12 +71,38 @@ async def require_viewer_service(
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid credentials")
 
 
-async def get_current_project(
+async def get_current_project_context(
     authorization: Optional[str] = Header(default=None),
     x_viewer_email: Optional[str] = Header(default=None),
     x_project_id: Optional[str] = Header(default=None),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
+) -> ProjectAuthContext:
+    token = _bearer(authorization)
+
+    if _is_viewer_token(token, settings):
+        if not x_viewer_email or not x_project_id:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, "Missing X-Viewer-Email or X-Project-Id"
+            )
+        normalized_email = x_viewer_email.strip().lower()
+        project = await crud.get_project_for_owner(
+            db, project_id=x_project_id, owner_email=normalized_email
+        )
+        if project is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Project not found")
+        return ProjectAuthContext(
+            project=project, auth_mode="viewer", viewer_email=normalized_email
+        )
+
+    project = await crud.get_project_by_api_key(db, token)
+    if project is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid API key")
+    return ProjectAuthContext(project=project, auth_mode="api_key", viewer_email=None)
+
+
+async def get_current_project(
+    ctx: ProjectAuthContext = Depends(get_current_project_context),
 ) -> Project:
     """Resolve the calling project -- the multi-tenancy boundary (CLAUDE.md §7).
 
@@ -73,21 +112,4 @@ async def get_current_project(
       project must be owned by that user. A non-owner gets the same 404 a
       missing project would, so project ids can't be probed.
     """
-    token = _bearer(authorization)
-
-    if _is_viewer_token(token, settings):
-        if not x_viewer_email or not x_project_id:
-            raise HTTPException(
-                status.HTTP_400_BAD_REQUEST, "Missing X-Viewer-Email or X-Project-Id"
-            )
-        project = await crud.get_project_for_owner(
-            db, project_id=x_project_id, owner_email=x_viewer_email.strip().lower()
-        )
-        if project is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Project not found")
-        return project
-
-    project = await crud.get_project_by_api_key(db, token)
-    if project is None:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid API key")
-    return project
+    return ctx.project

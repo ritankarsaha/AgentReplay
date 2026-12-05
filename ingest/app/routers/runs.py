@@ -11,13 +11,34 @@ from ..assertion_spec import (
 )
 from ..config import get_settings
 from ..db import get_db
-from ..deps import get_current_project
+from ..deps import ProjectAuthContext, get_current_project, get_current_project_context
+from ..github_app import (
+    GitHubAPIError,
+    GitHubAuthError,
+    GitHubConfigError,
+    GitHubConflictError,
+    GitHubNotFoundError,
+    GitHubPermissionError,
+    GitHubRateLimitError,
+    GitHubValidationError,
+)
+from ..github_pr import (
+    GitHubNotConnectedError,
+    GitHubRevokedError,
+    RunNotFailedError,
+    get_pr_for_run,
+    open_pr_for_run,
+    validate_run_eligible_for_pr,
+)
 from ..models import Project
 from ..security import rate_limiter
 from ..schemas import (
     AssertionSpecOut,
     GenerateTestOut,
     GenerateTestRequest,
+    GeneratedTestPROut,
+    OpenPROut,
+    OpenPRRequest,
     RunDetailOut,
     RunListOut,
     run_to_detail_out,
@@ -131,4 +152,111 @@ async def create_generated_test(
         test_filename=result.test_filename,
         test_source=result.test_source,
         assertion_spec=result.assertion_spec,
+    )
+
+
+@router.get("/v1/runs/{run_id}/pr", response_model=GeneratedTestPROut)
+async def get_run_pr(
+    run_id: str,
+    project: Project = Depends(get_current_project),
+    db: AsyncSession = Depends(get_db),
+) -> GeneratedTestPROut:
+    run = await crud.get_run_with_spans(db, project_id=project.id, run_id=run_id)
+    if run is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
+    pr = await get_pr_for_run(db, project_id=project.id, run_id=run_id)
+    if pr is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No pull request opened for this run yet")
+    return GeneratedTestPROut(
+        run_id=pr.run_id,
+        repository_full_name=pr.repository_full_name,
+        branch_name=pr.branch_name,
+        base_branch=pr.base_branch,
+        pr_number=pr.pr_number,
+        pr_url=pr.pr_url,
+        pr_state=pr.pr_state,
+        entrypoint=pr.entrypoint,
+        fixture_path=pr.fixture_path,
+        test_path=pr.test_path,
+        spec_path=pr.spec_path,
+        last_commit_sha=pr.last_commit_sha,
+        updated_at=pr.updated_at,
+    )
+
+
+@router.post("/v1/runs/{run_id}/open-pr", response_model=OpenPROut)
+async def open_run_pr(
+    run_id: str,
+    body: OpenPRRequest,
+    auth_ctx: ProjectAuthContext = Depends(get_current_project_context),
+    db: AsyncSession = Depends(get_db),
+) -> OpenPROut:
+    project = auth_ctx.project
+    run = await crud.get_run_with_spans(db, project_id=project.id, run_id=run_id)
+    if run is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
+
+    try:
+        validate_run_eligible_for_pr(run, body.entrypoint)
+        if (run.diagnosis or {}).get("assertion_spec") is None:
+            _check_llm_budget(project)
+        outcome = await open_pr_for_run(
+            db,
+            project=project,
+            run=run,
+            entrypoint=body.entrypoint,
+            actor=auth_ctx.actor,
+            settings=get_settings(),
+            repository_full_name=body.repository_full_name,
+            base_branch_override=body.base_branch,
+            viewer_base_url=body.viewer_base_url,
+        )
+    except (EntrypointFormatError, GitHubValidationError) as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
+    except (
+        RunNotClassifiedError,
+        RunNotFailedError,
+        GitHubNotConnectedError,
+        GitHubConflictError,
+    ) as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
+    except (GitHubPermissionError, GitHubRevokedError) as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc))
+    except GitHubAuthError as exc:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc))
+    except GitHubNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc))
+    except GitHubRateLimitError as exc:
+        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, str(exc), headers=headers)
+    except (AssertionSpecNotConfigured, GitHubConfigError) as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
+    except GitHubAPIError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc))
+
+    pr = outcome.pr_record
+    return OpenPROut(
+        run_id=pr.run_id,
+        repository_full_name=pr.repository_full_name,
+        branch_name=pr.branch_name,
+        base_branch=pr.base_branch,
+        pr_number=pr.pr_number,
+        pr_url=pr.pr_url,
+        pr_state=pr.pr_state,
+        entrypoint=pr.entrypoint,
+        fixture_path=pr.fixture_path,
+        test_path=pr.test_path,
+        spec_path=pr.spec_path,
+        last_commit_sha=pr.last_commit_sha,
+        updated_at=pr.updated_at,
+        action=outcome.action,
+        files_committed=outcome.files_committed,
+        fixture_filename=outcome.fixture_filename,
+        fixture_source=outcome.fixture_source,
+        test_filename=outcome.test_filename,
+        test_source=outcome.test_source,
+        spec_filename=outcome.spec_filename,
+        spec_source=outcome.spec_source,
+        assertion_spec=outcome.assertion_spec,
+        pr_title=outcome.pr_title,
     )

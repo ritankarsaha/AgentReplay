@@ -86,6 +86,16 @@ class Settings(BaseSettings):
     assertion_spec_nim_model: str = DEFAULT_ASSERTION_SPEC_NIM_MODEL
     assertion_spec_meta_api_key: Optional[str] = None
 
+    github_app_id: Optional[str] = None
+    github_app_slug: Optional[str] = None
+    github_app_private_key: Optional[str] = None
+    github_app_client_id: Optional[str] = None
+    github_app_client_secret: Optional[str] = None
+    github_app_webhook_secret: Optional[str] = None
+    github_state_secret: Optional[str] = None
+    github_api_base_url: str = "https://api.github.com"
+    viewer_public_url: Optional[str] = None
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
@@ -113,6 +123,17 @@ class Settings(BaseSettings):
         if self.assertion_spec_backend == "meta":
             return bool(self.assertion_spec_meta_api_key or self.meta_api_key)
         return bool(self.anthropic_api_key)
+
+    @property
+    def github_app_configured(self) -> bool:
+        return bool(
+            self.github_app_id
+            and self.github_app_slug
+            and self.github_app_private_key
+            and self.github_app_client_id
+            and self.github_app_client_secret
+            and self.github_state_secret
+        )
 
 
 def get_settings() -> Settings:

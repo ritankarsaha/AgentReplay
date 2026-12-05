@@ -87,6 +87,7 @@ async def generate_test_files_for_run(
     settings: Settings,
     *,
     generate_fn: Callable[[str, str, Optional[str], Settings], AssertionSpec] = generate_assertion_spec,
+    fixture_module: Optional[str] = None,
 ) -> GeneratedTestFiles:
     """Render fixture+test source for `run`, generating an assertion spec first if needed.
 
@@ -114,7 +115,7 @@ async def generate_test_files_for_run(
     fixture_filename = f"fixture_{slug}.py"
 
     test_source = render_test_module(
-        fixture_module=f"fixture_{slug}",
+        fixture_module=fixture_module or f"fixture_{slug}",
         entrypoint=entrypoint,
         run_id=run.id,
         assertion_spec=assertion_spec,

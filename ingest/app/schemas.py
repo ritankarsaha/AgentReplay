@@ -334,3 +334,136 @@ def login_event_to_out(event: LoginEvent) -> LoginEventOut:
         provider=event.provider,
         created_at=event.created_at,
     )
+
+
+class GitHubInstallationOut(BaseModel):
+    installation_id: int
+    app_id: str
+    account_login: Optional[str] = None
+    account_type: Optional[str] = None
+    repository_selection: str
+    permissions: dict
+    has_required_permissions: bool
+    missing_permissions: List[str]
+    repositories: List[str]
+    status: str
+    installed_by_email: Optional[str] = None
+    installed_at: datetime
+    revoked_at: Optional[datetime] = None
+    revoked_by_email: Optional[str] = None
+    manage_url: str
+
+
+class GitHubProjectConfigOut(BaseModel):
+    repository_full_name: Optional[str] = None
+    base_branch: Optional[str] = None
+    test_dir: str
+    fixture_dir: str
+    spec_dir: str
+    test_filename_template: str
+    fixture_filename_template: str
+    spec_filename_template: str
+    branch_name_template: str
+    pr_title_template: str
+    commit_fixture: bool
+    commit_test: bool
+    commit_spec: bool
+
+
+class GitHubProjectConfigIn(BaseModel):
+    repository_full_name: Optional[str] = None
+    base_branch: Optional[str] = None
+    test_dir: str = "tests/agentreplay"
+    fixture_dir: str = "tests/agentreplay"
+    spec_dir: str = "tests/agentreplay/specs"
+    test_filename_template: str = "test_{slug}.py"
+    fixture_filename_template: str = "fixture_{slug}.py"
+    spec_filename_template: str = "{slug}.json"
+    branch_name_template: str = "agentreplay/regression-{slug}"
+    pr_title_template: str = "[AgentReplay] Add regression test for {failure_class} ({run_id})"
+    commit_fixture: bool = True
+    commit_test: bool = True
+    commit_spec: bool = True
+
+
+class GitHubStatusOut(BaseModel):
+    app_configured: bool
+    app_slug: Optional[str] = None
+    installation: Optional[GitHubInstallationOut] = None
+    config: GitHubProjectConfigOut
+
+
+class GitHubInstallUrlOut(BaseModel):
+    install_url: str
+
+
+class GitHubInstallCallbackRequest(BaseModel):
+    installation_id: int
+    setup_action: str = "install"
+    state: str
+    code: Optional[str] = None
+
+
+class GitHubRepoOut(BaseModel):
+    id: int
+    full_name: str
+    default_branch: str
+    private: bool
+
+
+class GitHubRepoListOut(BaseModel):
+    repositories: List[GitHubRepoOut]
+
+
+class GitHubRevokeRequest(BaseModel):
+    uninstall_on_github: bool = False
+
+
+class GitHubAuditLogOut(BaseModel):
+    id: str
+    actor: str
+    action: str
+    installation_id: Optional[int] = None
+    repository_full_name: Optional[str] = None
+    details: dict
+    created_at: datetime
+
+
+class GitHubAuditListOut(BaseModel):
+    events: List[GitHubAuditLogOut]
+
+
+class OpenPRRequest(BaseModel):
+    entrypoint: str
+    repository_full_name: Optional[str] = None
+    base_branch: Optional[str] = None
+    viewer_base_url: Optional[str] = None
+
+
+class GeneratedTestPROut(BaseModel):
+    run_id: str
+    repository_full_name: str
+    branch_name: str
+    base_branch: str
+    pr_number: Optional[int] = None
+    pr_url: Optional[str] = None
+    pr_state: str
+    entrypoint: str
+    fixture_path: str
+    test_path: str
+    spec_path: str
+    last_commit_sha: Optional[str] = None
+    updated_at: datetime
+
+
+class OpenPROut(GeneratedTestPROut):
+    action: str
+    files_committed: List[str]
+    fixture_filename: str
+    fixture_source: str
+    test_filename: str
+    test_source: str
+    spec_filename: str
+    spec_source: str
+    assertion_spec: Optional[dict] = None
+    pr_title: str

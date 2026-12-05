@@ -22,6 +22,7 @@ dependencies = [
     "anthropic>=0.40",
     "openai>=1.40",
     "cryptography>=42",
+    "httpx>=0.23",
 ]
 
 [project.optional-dependencies]
