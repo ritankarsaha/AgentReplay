@@ -10,7 +10,14 @@ public surface chunk 3.1 shipped) keeps working unchanged.
 
 from __future__ import annotations
 
-from ..exceptions import ReplayDivergence, ReplayedError, ReplayError
+from ..exceptions import (
+    ProductionEndpointError,
+    ReplayDivergence,
+    ReplayedError,
+    ReplayError,
+    SandboxConfigurationError,
+    SandboxError,
+)
 
 
 class TraceFetchError(ReplayError):
@@ -30,4 +37,12 @@ class TraceFetchError(ReplayError):
         super().__init__(f"failed to fetch run '{run_id}': {message}")
 
 
-__all__ = ["ReplayError", "ReplayDivergence", "ReplayedError", "TraceFetchError"]
+__all__ = [
+    "ReplayError",
+    "ReplayDivergence",
+    "ReplayedError",
+    "TraceFetchError",
+    "SandboxError",
+    "SandboxConfigurationError",
+    "ProductionEndpointError",
+]

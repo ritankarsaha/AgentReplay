@@ -169,6 +169,39 @@ served from the recording, so this makes zero live API calls. If your code now
 makes a different call than the recording, you get a `ReplayDivergence` with a
 diff instead of silent drift.
 
+### Tool sandbox mode (optional)
+
+By default, replay always mocks every tool from the recording. To test real
+tool code against a non-production sandbox (e.g. a local test database or
+staging API), opt the tool in explicitly, declare the sandbox in config, and
+record sandbox responses separately:
+
+```python
+@agentreplay.tool(sandbox=True)
+def search_orders(customer_id: str) -> list[dict]:
+    ...
+```
+
+```json
+{
+  "environment": "staging",
+  "tools": {
+    "search_orders": {
+      "endpoint": "https://staging-api.example.com/orders"
+    }
+  }
+}
+```
+
+```bash
+agentreplay replay <run_id> --entrypoint "myagent.main:run" \
+  --sandbox-config sandbox.json --sandbox-output sandbox_trace.json
+```
+
+Replay refuses to run a sandboxed tool without a declared sandbox config and
+blocks production-like endpoints, metadata IPs, and production environment flags.
+Without `--sandbox-config`, even `sandbox=True` tools remain mocked.
+
 ## 5. Generate a regression test
 
 In the dashboard, open a failed run → **Generate Test** and enter your entrypoint

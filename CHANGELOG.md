@@ -7,6 +7,10 @@ All notable changes are documented here. Format based on
 ## [Unreleased]
 
 ### Added
+- SDK / Replay: explicit, opt-in tool sandbox mode (`@agentreplay.tool(sandbox=True)`,
+  `SandboxConfig`, `agentreplay replay --sandbox-config`) with production-endpoint
+  and SSRF guards plus separate redacted sandbox recordings (#157).
+
 - Redaction v2: free-text PII/secret detectors (email, phone, Luhn-checked card numbers,
   API-key shapes, JWTs, mod-97 IBANs), named profiles (`off`, `standard`, `strict`) with
   custom regex/callable rules, deterministic reversible-within-run tokenization, and

@@ -11,9 +11,11 @@ import functools
 import importlib
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable, Iterator
+from pathlib import Path
+from typing import Any, Callable, Iterable, Iterator, Optional, Union
 
 from .._async_call import call_maybe_async
+from ..sandbox import SandboxConfig
 from .init_guard import suppress_live_init
 from .client import ReplaySession, replay_mode
 from .loader import fetch_run, load_run_from_file
@@ -26,6 +28,7 @@ class ReplayResult:
     run_id: str
     session: ReplaySession
     entrypoint_result: Any
+    sandbox_output_path: Optional[Path] = None
 
 
 def resolve_entrypoint(spec: str) -> Callable[[], Any]:
@@ -62,13 +65,39 @@ def resolve_entrypoint(spec: str) -> Callable[[], Any]:
 _suppress_live_init = suppress_live_init
 
 
-def _replay_loaded_spans(run_id: str, spans: list, entrypoint: str) -> ReplayResult:
+def _replay_loaded_spans(
+    run_id: str,
+    spans: list,
+    entrypoint: str,
+    *,
+    sandbox: Optional[SandboxConfig] = None,
+    sandbox_tools: Optional[Iterable[str]] = None,
+    sandbox_output: Optional[Union[str, Path]] = None,
+    forbidden_output_paths: Iterable[Union[str, Path]] = (),
+) -> ReplayResult:
     func = resolve_entrypoint(entrypoint)
+    effective_output: Optional[Path] = None
+    if sandbox is not None:
+        raw_output = sandbox_output if sandbox_output is not None else sandbox.output_path
+        if raw_output is not None:
+            effective_output = Path(raw_output)
 
-    with _suppress_live_init(), replay_mode(spans) as session:
+    with _suppress_live_init(), replay_mode(
+        spans,
+        sandbox=sandbox,
+        sandbox_tools=sandbox_tools,
+        sandbox_output=sandbox_output,
+        source_run_id=run_id,
+        forbidden_output_paths=forbidden_output_paths,
+    ) as session:
         entrypoint_result = call_maybe_async(func())
 
-    return ReplayResult(run_id=run_id, session=session, entrypoint_result=entrypoint_result)
+    return ReplayResult(
+        run_id=run_id,
+        session=session,
+        entrypoint_result=entrypoint_result,
+        sandbox_output_path=effective_output,
+    )
 
 
 def replay_run(
@@ -78,6 +107,9 @@ def replay_run(
     endpoint: str,
     api_key: str,
     timeout: float = 30.0,
+    sandbox: Optional[SandboxConfig] = None,
+    sandbox_tools: Optional[Iterable[str]] = None,
+    sandbox_output: Optional[Union[str, Path]] = None,
 ) -> ReplayResult:
     """Fetch `run_id`'s trace from the ingest API, replay it, call `entrypoint`.
 
@@ -90,10 +122,24 @@ def replay_run(
     equivalent (Day 3 backlog: local-file trace loading).
     """
     data = fetch_run(run_id, endpoint=endpoint, api_key=api_key, timeout=timeout)
-    return _replay_loaded_spans(run_id, data.get("spans", []), entrypoint)
+    return _replay_loaded_spans(
+        run_id,
+        data.get("spans", []),
+        entrypoint,
+        sandbox=sandbox,
+        sandbox_tools=sandbox_tools,
+        sandbox_output=sandbox_output,
+    )
 
 
-def replay_run_from_file(trace_file: str, entrypoint: str) -> ReplayResult:
+def replay_run_from_file(
+    trace_file: str,
+    entrypoint: str,
+    *,
+    sandbox: Optional[SandboxConfig] = None,
+    sandbox_tools: Optional[Iterable[str]] = None,
+    sandbox_output: Optional[Union[str, Path]] = None,
+) -> ReplayResult:
     """Load a trace from a local JSON file, replay it, call `entrypoint`.
 
     The same capstone as `replay_run()`, but for a trace that isn't (or
@@ -112,4 +158,12 @@ def replay_run_from_file(trace_file: str, entrypoint: str) -> ReplayResult:
     """
     data = load_run_from_file(trace_file)
     run_id = data.get("id") or trace_file
-    return _replay_loaded_spans(run_id, data.get("spans", []), entrypoint)
+    return _replay_loaded_spans(
+        run_id,
+        data.get("spans", []),
+        entrypoint,
+        sandbox=sandbox,
+        sandbox_tools=sandbox_tools,
+        sandbox_output=sandbox_output,
+        forbidden_output_paths=[trace_file],
+    )

@@ -9,7 +9,14 @@ from . import _state, nondeterminism, patching
 from .checkpoint import checkpoint
 from .collector import get_collector
 from .config import DEFAULT_ENDPOINT, Config, RedactFn
-from .exceptions import AgentReplayError, ConfigurationError, ScopeViolation
+from .exceptions import (
+    AgentReplayError,
+    ConfigurationError,
+    ProductionEndpointError,
+    SandboxConfigurationError,
+    SandboxError,
+    ScopeViolation,
+)
 from .exporter import DEFAULT_FLUSH_INTERVAL, DEFAULT_MAX_BATCH_SIZE, BackgroundExporter
 from .fail import fail, track
 from .guard import GuardDecision, get_tool_guard, set_tool_guard
@@ -28,6 +35,7 @@ from .redaction import (
     scan_payload,
     scan_trace,
 )
+from .sandbox import SandboxConfig, SandboxTarget, get_sandbox_target
 from .span import Span
 from .tool import tool
 from .version import __version__
@@ -41,6 +49,9 @@ __all__ = [
     "flush",
     "shutdown",
     "Config",
+    "SandboxConfig",
+    "SandboxTarget",
+    "get_sandbox_target",
     "Span",
     "tool",
     "checkpoint",
@@ -49,6 +60,9 @@ __all__ = [
     "AgentReplayError",
     "ConfigurationError",
     "ScopeViolation",
+    "SandboxError",
+    "SandboxConfigurationError",
+    "ProductionEndpointError",
     "GuardDecision",
     "set_tool_guard",
     "get_tool_guard",

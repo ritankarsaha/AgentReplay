@@ -33,7 +33,16 @@ from .client import (
     replay_mode,
     unpatch_replay,
 )
-from .exceptions import ReplayDivergence, ReplayedError, ReplayError, TraceFetchError
+from ..sandbox import SandboxConfig, SandboxTarget, get_sandbox_target
+from .exceptions import (
+    ProductionEndpointError,
+    ReplayDivergence,
+    ReplayedError,
+    ReplayError,
+    SandboxConfigurationError,
+    SandboxError,
+    TraceFetchError,
+)
 from .loader import fetch_run, load_run_from_file
 from .runner import ReplayResult, replay_run, replay_run_from_file, resolve_entrypoint
 from .store import CallSiteQueue, RecordedCall, RecordedRun
@@ -52,6 +61,12 @@ __all__ = [
     "ReplayDivergence",
     "ReplayedError",
     "TraceFetchError",
+    "SandboxError",
+    "SandboxConfigurationError",
+    "ProductionEndpointError",
+    "SandboxConfig",
+    "SandboxTarget",
+    "get_sandbox_target",
     "FieldDiff",
     "diff_payloads",
     "format_diff",

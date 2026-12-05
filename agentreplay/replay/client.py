@@ -18,12 +18,14 @@ from __future__ import annotations
 import importlib
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Dict, Iterator, Optional, Tuple
+from pathlib import Path
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
 from .. import _state
 from ..fingerprint import compute_fingerprint
 from ..patching.common import build_request_payload
-from .exceptions import ReplayDivergence, ReplayedError, ReplayError
+from ..sandbox import SandboxConfig, SandboxSession, SandboxSpan
+from .exceptions import ReplayDivergence, ReplayedError, ReplayError, SandboxConfigurationError
 from .init_guard import suppress_live_init
 from .reconstruct import reconstruct_response
 from .store import RecordedRun
@@ -44,9 +46,14 @@ class ReplaySession:
     llm: RecordedRun
     tool: RecordedRun
     policy: Optional[RecordedRun] = None
+    sandbox: Optional[SandboxSession] = None
 
     def remaining_count(self) -> int:
         return self.llm.remaining_count() + self.tool.remaining_count()
+
+    @property
+    def sandbox_spans(self) -> List[SandboxSpan]:
+        return self.sandbox.recorder.spans if self.sandbox is not None else []
 
 # (module path, class name, method name, call-site name, is_async)
 _REPLAY_TARGETS: Tuple[Tuple[str, str, str, str, bool], ...] = (
@@ -194,7 +201,15 @@ def unpatch_replay() -> None:
 
 
 @contextmanager
-def replay_mode(spans: Any) -> Iterator[ReplaySession]:
+def replay_mode(
+    spans: Any,
+    *,
+    sandbox: Optional[SandboxConfig] = None,
+    sandbox_tools: Optional[Iterable[str]] = None,
+    sandbox_output: Optional[Union[str, Path]] = None,
+    source_run_id: Optional[str] = None,
+    forbidden_output_paths: Iterable[Union[str, Path]] = (),
+) -> Iterator[ReplaySession]:
     """Patch all LLM call sites and arm tool replay for the `with` block.
 
     `spans` is a recorded trace's spans — a list of `Span`, `Span.to_dict()`
@@ -204,8 +219,14 @@ def replay_mode(spans: Any) -> Iterator[ReplaySession]:
     Anthropic/OpenAI SDK classes are monkey-patched to serve recorded LLM
     responses (chunk 3.1); any `@agentreplay.tool`-decorated function called
     inside the block is served its recorded output WITHOUT running the real
-    function body (chunk 3.2 — tools are always mocked in replay, CLAUDE.md
-    §9 risk #3, never a live side effect).
+    function body by default (chunk 3.2 — tools are always mocked in replay,
+    CLAUDE.md §9 risk #3, never a live side effect).
+
+    To run selected opted-in tools (`@agentreplay.tool(sandbox=True)`)
+    against a declared non-production sandbox, pass `sandbox=SandboxConfig(...)`.
+    Sandbox tool responses are recorded separately on `session.sandbox_spans`
+    (and optionally written to `sandbox_output`), never mixed into production
+    recordings.
 
     Yields a `ReplaySession` (inspect `.remaining_count()` after the block
     to see if any recorded calls went unused). Raises `ReplayDivergence` if
@@ -213,20 +234,56 @@ def replay_mode(spans: Any) -> Iterator[ReplaySession]:
     if the matched recorded call originally failed. Always unpatches /
     disarms on exit, even on exception.
     """
+    sandbox_session: Optional[SandboxSession] = None
+    effective_output: Optional[Union[str, Path]] = None
+    forbidden_list = tuple(forbidden_output_paths)
+
+    if sandbox is None:
+        if sandbox_tools is not None:
+            raise SandboxConfigurationError(
+                "sandbox_tools was specified without a SandboxConfig. Declare a sandbox in config first."
+            )
+        if sandbox_output is not None:
+            raise SandboxConfigurationError(
+                "sandbox_output was specified without a SandboxConfig. Declare a sandbox in config first."
+            )
+    else:
+        sandbox_session = SandboxSession(
+            sandbox,
+            selected_tools=sandbox_tools,
+            source_run_id=source_run_id,
+        )
+        effective_output = sandbox_output if sandbox_output is not None else sandbox.output_path
+        if effective_output is not None:
+            resolved_dest = Path(effective_output).resolve()
+            for forbidden in forbidden_list:
+                if forbidden and Path(forbidden).resolve() == resolved_dest:
+                    raise SandboxConfigurationError(
+                        f"Refusing to write sandbox output to '{effective_output}': "
+                        "cannot overwrite source trace file."
+                    )
+
     session = ReplaySession(
         llm=RecordedRun(spans, span_type="llm"),
         tool=RecordedRun(spans, span_type="tool"),
         policy=RecordedRun(spans, span_type="policy"),
+        sandbox=sandbox_session,
     )
     patch_for_replay(session.llm)
     _state.set_active_tool_replay_run(session.tool)
     _state.set_active_policy_replay_run(session.policy)
+    _state.set_active_sandbox_session(sandbox_session)
     try:
         yield session
     finally:
         unpatch_replay()
         _state.set_active_tool_replay_run(None)
         _state.set_active_policy_replay_run(None)
+        _state.set_active_sandbox_session(None)
+        if sandbox_session is not None and effective_output is not None:
+            sandbox_session.recorder.write_to_file(
+                effective_output, forbidden_paths=forbidden_list
+            )
 
 
 @contextmanager

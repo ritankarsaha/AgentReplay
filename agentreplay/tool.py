@@ -51,6 +51,7 @@ from .exceptions import ReplayDivergence, ReplayedError, ScopeViolation
 from .guard import GuardDecision, emit_span
 from .fingerprint import compute_fingerprint
 from .patching.common import build_error_payload
+from .sandbox import SandboxSession, scoped_sandbox_env
 from .serialize import safe_serialize
 from .span import Span
 from .typed_serialize import from_typed_json, to_typed_json
@@ -93,7 +94,14 @@ def _resolve_replay(run: Any, span_name: str, args: tuple, kwargs: dict) -> Any:
     return from_typed_json(call.output)
 
 
-def _enforce(guard: Any, span_name: str, args: tuple, kwargs: dict) -> None:
+def _enforce(
+    guard: Any,
+    span_name: str,
+    args: tuple,
+    kwargs: dict,
+    *,
+    record_production: bool = True,
+) -> None:
     """Consult the installed guard; record a `policy` span; raise on denial."""
     payload = _build_tool_payload(args, kwargs)
     try:
@@ -101,11 +109,16 @@ def _enforce(guard: Any, span_name: str, args: tuple, kwargs: dict) -> None:
     except Exception as exc:  # fail closed
         decision = GuardDecision(False, "guard_error", f"{type(exc).__name__}: {exc}")
     decision_dict = decision.to_dict()
-    emit_span("policy", span_name, payload, decision_dict, None)
+    if record_production:
+        emit_span("policy", span_name, payload, decision_dict, None)
     if decision.allowed:
         return
     violation = ScopeViolation(span_name, decision.rule, decision.reason, decision_dict)
-    span_id = emit_span("scope_violation", span_name, payload, decision_dict, build_error_payload(violation))
+    span_id = (
+        emit_span("scope_violation", span_name, payload, decision_dict, build_error_payload(violation))
+        if record_production
+        else None
+    )
     on_violation = getattr(guard, "on_violation", None)
     if on_violation is not None:
         try:
@@ -201,7 +214,150 @@ def _finish(ctx: dict, output: Optional[Any], error: Optional[dict]) -> None:
         print(f"agentreplay: failed to record tool span ({ctx['name']})", file=sys.stderr)
 
 
-def tool(func: Optional[F] = None, *, name: Optional[str] = None) -> Any:
+def _prepare_sandbox_call(
+    sandbox_session: SandboxSession,
+    span_name: str,
+    args: tuple,
+    kwargs: dict,
+) -> tuple:
+    target = sandbox_session.prepare_call(span_name)
+    guard = _state.get_tool_guard()
+    if guard is not None:
+        _enforce(guard, span_name, args, kwargs, record_production=False)
+
+    span_id = str(uuid.uuid4())
+    parent_id = _state.peek_sandbox_parent_span_id()
+    _state.push_sandbox_span_id(span_id)
+    return (
+        target,
+        guard,
+        span_id,
+        parent_id,
+        _build_tool_payload(args, kwargs),
+        datetime.now(timezone.utc),
+        time.perf_counter(),
+    )
+
+
+def _record_sandbox_call(
+    sandbox_session: SandboxSession,
+    span_id: str,
+    parent_id: Optional[str],
+    span_name: str,
+    target: Any,
+    input_payload: dict,
+    started_at: datetime,
+    start_perf: float,
+    *,
+    output: Optional[Any] = None,
+    error: Optional[dict] = None,
+) -> None:
+    duration_ms = (time.perf_counter() - start_perf) * 1000
+    sandbox_session.recorder.record(
+        span_id=span_id,
+        parent_id=parent_id,
+        name=span_name,
+        target=target,
+        input_payload=input_payload,
+        output=output,
+        error=error,
+        started_at=started_at,
+        duration_ms=duration_ms,
+    )
+
+
+def _run_sandbox_sync(
+    sandbox_session: SandboxSession,
+    fn: Callable[..., Any],
+    span_name: str,
+    args: tuple,
+    kwargs: dict,
+) -> Any:
+    """Execute an opted-in tool against its declared sandbox and record separately."""
+    target, _guard, span_id, parent_id, input_payload, started_at, start_perf = _prepare_sandbox_call(
+        sandbox_session, span_name, args, kwargs
+    )
+    try:
+        with scoped_sandbox_env(target):
+            result = fn(*args, **kwargs)
+    except Exception as exc:
+        _record_sandbox_call(
+            sandbox_session,
+            span_id,
+            parent_id,
+            span_name,
+            target,
+            input_payload,
+            started_at,
+            start_perf,
+            error=build_error_payload(exc),
+        )
+        raise
+    else:
+        _record_sandbox_call(
+            sandbox_session,
+            span_id,
+            parent_id,
+            span_name,
+            target,
+            input_payload,
+            started_at,
+            start_perf,
+            output=to_typed_json(result),
+        )
+        return result
+    finally:
+        _state.pop_sandbox_span_id(span_id)
+
+
+async def _run_sandbox_async(
+    sandbox_session: SandboxSession,
+    fn: Callable[..., Any],
+    span_name: str,
+    args: tuple,
+    kwargs: dict,
+) -> Any:
+    """Async counterpart of `_run_sandbox_sync`."""
+    target, guard, span_id, parent_id, input_payload, started_at, start_perf = _prepare_sandbox_call(
+        sandbox_session, span_name, args, kwargs
+    )
+    try:
+        with scoped_sandbox_env(target):
+            if guard is None:
+                result = await fn(*args, **kwargs)
+            else:
+                result = await _await_unless_halted(guard, fn(*args, **kwargs), span_name)
+    except Exception as exc:
+        _record_sandbox_call(
+            sandbox_session,
+            span_id,
+            parent_id,
+            span_name,
+            target,
+            input_payload,
+            started_at,
+            start_perf,
+            error=build_error_payload(exc),
+        )
+        raise
+    else:
+        _record_sandbox_call(
+            sandbox_session,
+            span_id,
+            parent_id,
+            span_name,
+            target,
+            input_payload,
+            started_at,
+            start_perf,
+            output=to_typed_json(result),
+        )
+        return result
+    finally:
+        _state.pop_sandbox_span_id(span_id)
+
+
+def tool(func: Optional[F] = None, *, name: Optional[str] = None, sandbox: bool = False) -> Any:
     """Decorate a function so each call is recorded as a `type="tool"` span.
 
     Usable bare (`@agentreplay.tool`) or with a custom span name
@@ -210,15 +366,19 @@ def tool(func: Optional[F] = None, *, name: Optional[str] = None) -> Any:
     function is called directly with no recording overhead.
 
     During an active `agentreplay.replay.replay_mode()` session, the real
-    function is never called at all — the recorded output (or recorded
+    function is never called by default — the recorded output (or recorded
     error, re-raised as `ReplayedError`) is returned instead, regardless of
-    `init()`/`enabled` state. See the module docstring's "Replay mode" note.
+    `init()`/`enabled` state. To opt a tool into running against a declared
+    sandbox during explicit sandbox replay, pass `sandbox=True` AND configure
+    a valid `SandboxConfig` on the replay session.
 
     If a guard is installed (`agentreplay.set_tool_guard`), each call is
     checked first and recorded as a `policy` span; a denial raises
     `ScopeViolation` (plus a `scope_violation` span) before the body runs.
     Enforcement applies even when recording is disabled.
     """
+    if not isinstance(sandbox, bool):
+        raise TypeError("sandbox must be a boolean (True or False)")
 
     def decorator(fn: F) -> F:
         span_name = name or fn.__qualname__
@@ -229,6 +389,11 @@ def tool(func: Optional[F] = None, *, name: Optional[str] = None) -> Any:
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
                 active_replay_run = _state.get_active_tool_replay_run()
                 if active_replay_run is not None:
+                    sandbox_session = _state.get_active_sandbox_session()
+                    if sandbox_session is not None and sandbox_session.should_run_in_sandbox(
+                        span_name, tool_opted_in=sandbox
+                    ):
+                        return await _run_sandbox_async(sandbox_session, fn, span_name, args, kwargs)
                     _replay_policy(span_name, args, kwargs)
                     return _resolve_replay(active_replay_run, span_name, args, kwargs)
 
@@ -253,12 +418,19 @@ def tool(func: Optional[F] = None, *, name: Optional[str] = None) -> Any:
                 _finish(ctx, output=to_typed_json(result), error=None)
                 return result
 
+            async_wrapper._agentreplay_sandbox = sandbox  # type: ignore[attr-defined]
+            async_wrapper._agentreplay_tool_name = span_name  # type: ignore[attr-defined]
             return async_wrapper  # type: ignore[return-value]
 
         @functools.wraps(fn)
         def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
             active_replay_run = _state.get_active_tool_replay_run()
             if active_replay_run is not None:
+                sandbox_session = _state.get_active_sandbox_session()
+                if sandbox_session is not None and sandbox_session.should_run_in_sandbox(
+                    span_name, tool_opted_in=sandbox
+                ):
+                    return _run_sandbox_sync(sandbox_session, fn, span_name, args, kwargs)
                 _replay_policy(span_name, args, kwargs)
                 return _resolve_replay(active_replay_run, span_name, args, kwargs)
 
@@ -278,6 +450,8 @@ def tool(func: Optional[F] = None, *, name: Optional[str] = None) -> Any:
             _finish(ctx, output=to_typed_json(result), error=None)
             return result
 
+        sync_wrapper._agentreplay_sandbox = sandbox  # type: ignore[attr-defined]
+        sync_wrapper._agentreplay_tool_name = span_name  # type: ignore[attr-defined]
         return sync_wrapper  # type: ignore[return-value]
 
     if func is not None:

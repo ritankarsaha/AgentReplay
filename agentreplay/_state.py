@@ -25,6 +25,9 @@ _active_tool_replay_run: Optional[Any] = None
 # Recorded `policy` spans served back during strict replay (see `tool.py`).
 _active_policy_replay_run: Optional[Any] = None
 
+# Active `SandboxSession` for opted-in tool sandbox replay (Issue #157).
+_active_sandbox_session: Optional[Any] = None
+
 # Optional enforcement hook consulted by `@agentreplay.tool` before the body runs.
 _tool_guard: Optional[Any] = None
 
@@ -33,6 +36,7 @@ _tool_guard: Optional[Any] = None
 # id while a node is executing, so that LLM/tool spans recorded via Layer 1
 # patching (1.2/1.3) and Layer 3 tool wrapping nest under that node.
 _node_stack_local = threading.local()
+_sandbox_stack_local = threading.local()
 
 # Per-name sequence counters for nondeterminism capture (e.g.
 # "time.time" -> 0, 1, 2, ...), used to fingerprint recorded
@@ -133,6 +137,16 @@ def get_tool_guard() -> Optional[Any]:
     return _tool_guard
 
 
+def set_active_sandbox_session(session: Optional[Any]) -> None:
+    global _active_sandbox_session
+    with _lock:
+        _active_sandbox_session = session
+
+
+def get_active_sandbox_session() -> Optional[Any]:
+    return _active_sandbox_session
+
+
 def _node_stack() -> List[str]:
     stack = getattr(_node_stack_local, "stack", None)
     if stack is None:
@@ -166,6 +180,33 @@ def peek_parent_span_id() -> Optional[str]:
     return stack[-1] if stack else None
 
 
+def _sandbox_stack() -> List[str]:
+    stack = getattr(_sandbox_stack_local, "stack", None)
+    if stack is None:
+        stack = []
+        _sandbox_stack_local.stack = stack
+    return stack
+
+
+def push_sandbox_span_id(span_id: str) -> None:
+    _sandbox_stack().append(span_id)
+
+
+def pop_sandbox_span_id(span_id: str) -> None:
+    stack = _sandbox_stack()
+    try:
+        stack.remove(span_id)
+    except ValueError:
+        pass
+
+
+def peek_sandbox_parent_span_id() -> Optional[str]:
+    stack = _sandbox_stack()
+    if stack:
+        return stack[-1]
+    return peek_parent_span_id()
+
+
 def next_nondeterminism_seq(name: str) -> int:
     """Return the next 0-based sequence number for a nondeterminism call site `name`."""
     with _nondeterminism_lock:
@@ -178,6 +219,7 @@ def reset() -> None:
     """Clear global state. Intended for tests."""
     global _config, _run_id, _exporter, _active_tool_replay_run
     global _active_policy_replay_run, _tool_guard, _init_suppress_depth
+    global _active_sandbox_session
     with _lock:
         _init_suppress_depth = 0
         if _exporter is not None:
@@ -187,7 +229,9 @@ def reset() -> None:
         _exporter = None
         _active_tool_replay_run = None
         _active_policy_replay_run = None
+        _active_sandbox_session = None
         _tool_guard = None
     _node_stack().clear()
+    _sandbox_stack().clear()
     with _nondeterminism_lock:
         _nondeterminism_seq.clear()
