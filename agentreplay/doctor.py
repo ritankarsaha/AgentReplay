@@ -54,9 +54,12 @@ def run_doctor(
             checks.append(Check("Endpoint reachable", False, f"{endpoint}/healthz -> {health.status_code}"))
             return checks
         checks.append(Check("Endpoint reachable", True, endpoint))
-
         headers = {"Authorization": f"Bearer {api_key}"}
-        auth = http.get(f"{endpoint}/v1/runs", params={"limit": 1}, headers=headers)
+        try:
+            auth = http.get(f"{endpoint}/v1/runs", params={"limit": 1}, headers=headers)
+        except httpx.HTTPError as exc:
+            checks.append(Check("API key accepted", False, f"{endpoint}/v1/runs: {exc}"))
+            return checks
         if auth.status_code == 401:
             checks.append(Check("API key accepted", False, "the server rejected this key (rotated or mistyped?)"))
             return checks
@@ -80,7 +83,11 @@ def run_doctor(
             "duration_ms": 0.0,
             "fingerprint": compute_fingerprint({"doctor": run_id}),
         }
-        sent = http.post(f"{endpoint}/v1/spans", json={"spans": [span]}, headers=headers)
+        try:
+            sent = http.post(f"{endpoint}/v1/spans", json={"spans": [span]}, headers=headers)
+        except httpx.HTTPError as exc:
+            checks.append(Check("Test span ingested", False, f"{endpoint}/v1/spans: {exc}"))
+            return checks
         if sent.status_code != 202:
             checks.append(Check("Test span ingested", False, f"/v1/spans -> {sent.status_code}: {sent.text[:120]}"))
             return checks

@@ -78,3 +78,47 @@ def test_check_entrypoint_validates_importability_and_arity(tmp_path, monkeypatc
     (tmp_path / "explodes.py").write_text("raise RuntimeError('boom at import')\n")
     exploded = check_entrypoint("explodes:run")
     assert not exploded.ok and "boom at import" in exploded.detail
+
+def test_doctor_network_error_on_auth_check(monkeypatch, capsys):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        raise httpx.ReadTimeout("auth timed out", request=request)
+
+    checks = run_doctor(endpoint="http://x", api_key="ar_testkey_12345", client=_client(handler))
+    assert [c.name for c in checks] == ["API key", "Endpoint reachable", "API key accepted"]
+    assert [c.ok for c in checks] == [True, True, False]
+    assert "auth timed out" in checks[-1].detail
+
+    monkeypatch.setenv("AGENTREPLAY_API_KEY", "ar_testkey_12345")
+    fake_client = _client(handler)
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: fake_client)
+    assert main(["doctor", "--endpoint", "http://x"]) == 1
+    out = capsys.readouterr().out
+    assert "FAIL  API key accepted" in out
+
+
+def test_doctor_network_error_on_span_post(monkeypatch, capsys):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/v1/runs":
+            return httpx.Response(200, json={"runs": []})
+        raise httpx.ReadTimeout("ingest timed out", request=request)
+
+    checks = run_doctor(endpoint="http://x", api_key="ar_testkey_12345", client=_client(handler))
+    assert [c.name for c in checks] == [
+        "API key",
+        "Endpoint reachable",
+        "API key accepted",
+        "Test span ingested",
+    ]
+    assert [c.ok for c in checks] == [True, True, True, False]
+    assert "ingest timed out" in checks[-1].detail
+
+    monkeypatch.setenv("AGENTREPLAY_API_KEY", "ar_testkey_12345")
+    fake_client = _client(handler)
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: fake_client)
+    assert main(["doctor", "--endpoint", "http://x"]) == 1
+    out = capsys.readouterr().out
+    assert "FAIL  Test span ingested" in out
