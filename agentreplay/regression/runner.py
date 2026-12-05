@@ -13,7 +13,7 @@ from typing import Any, List, Optional
 
 from ..replay.client import mock_tools_mode
 from ..replay.runner import resolve_entrypoint
-from ..testgen.assertions import run_assertion_spec
+from ..testgen.assertions import has_assertions, run_assertion_spec
 from ..testgen.entrypoint import call_entrypoint_with_input
 
 
@@ -44,6 +44,7 @@ class CaseRunResult:
     trials: int
     passes: int
     trial_results: List[TrialResult] = field(default_factory=list)
+    has_assertions: bool = True
 
     @property
     def pass_rate(self) -> float:
@@ -98,4 +99,5 @@ def run_case(case: RegressionCase, trials: int = 3) -> CaseRunResult:
         trials=trials,
         passes=passes,
         trial_results=trial_results,
+        has_assertions=has_assertions(case.assertion_spec),
     )

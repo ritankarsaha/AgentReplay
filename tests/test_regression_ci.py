@@ -8,14 +8,14 @@ from agentreplay.regression.runner import RegressionCase
 from agentreplay.replay.exceptions import TraceFetchError
 
 
-def _case(case_id="case-1", priority="P1") -> RegressionCase:
+def _case(case_id="case-1", priority="P1", assertion_spec=None) -> RegressionCase:
     return RegressionCase(
         case_id=case_id,
         title="a case",
-        entrypoint="_regression_runner_fixture:main",
+        entrypoint="_regression_runner_fixture:silent",
         recorded_input={"query": "hello"},
         tool_spans=[],
-        assertion_spec=None,  # no spec -> every trial trivially passes
+        assertion_spec={"no_exception": True} if assertion_spec is None else assertion_spec,
         priority=priority,
     )
 
@@ -82,6 +82,31 @@ def test_render_markdown_report_handles_no_active_cases():
     )
     report_md = ci_module.render_markdown_report(outcome)
     assert "no active regression cases" in report_md
+
+
+def test_run_gate_marks_case_without_assertions_as_insufficient_evidence(monkeypatch):
+    reported = []
+    case = RegressionCase(
+        case_id="case-empty",
+        title="empty spec case",
+        entrypoint="_regression_runner_fixture:main",
+        recorded_input={"query": "hello"},
+        tool_spans=[],
+        assertion_spec=None,
+        priority="P0",
+    )
+
+    monkeypatch.setattr(ci_module, "fetch_active_cases", lambda **kw: [case])
+    monkeypatch.setattr(
+        ci_module, "report_result", lambda result, **kw: reported.append((result.case_id, kw))
+    )
+
+    outcome = ci_module.run_gate(endpoint="http://x", api_key="k", trials=3)
+
+    assert outcome.report.overall is Verdict.INSUFFICIENT_EVIDENCE
+    assert outcome.report.blocking is False
+    assert reported[0][1]["verdict"] == "insufficient_evidence"
+    assert "insufficient_evidence" in ci_module.render_markdown_report(outcome)
 
 def test_render_markdown_report_escapes_pipes_and_newlines_in_cells():
     outcome = ci_module.GateRunOutcome(

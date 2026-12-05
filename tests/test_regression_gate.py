@@ -94,6 +94,31 @@ def test_default_thresholds_cover_p0_p1_p2():
     assert set(DEFAULT_THRESHOLDS.keys()) == {"P0", "P1", "P2"}
 
 
+def test_case_without_assertions_is_insufficient_evidence_even_if_all_trials_pass():
+    result = CaseRunResult(
+        case_id="c-no-assert",
+        title="no assertions",
+        priority="P0",
+        trials=3,
+        passes=3,
+        has_assertions=False,
+    )
+    report = evaluate_gate([result])
+    assert report.case_verdicts[0].verdict is Verdict.INSUFFICIENT_EVIDENCE
+    assert "no assertions" in report.case_verdicts[0].reason
+    assert report.overall is Verdict.INSUFFICIENT_EVIDENCE
+    assert report.blocking is False
+
+
+def test_overall_verdict_fail_and_warn_beat_assertionless_insufficient_evidence():
+    no_assert = CaseRunResult(
+        case_id="c0", title="c0", priority="P0", trials=3, passes=3, has_assertions=False
+    )
+    warn_case = _result("c1", "P1", 3, 2)
+    assert evaluate_gate([no_assert, warn_case]).overall is Verdict.WARN
+    assert evaluate_gate([no_assert, _result("c2", "P0", 3, 2)]).overall is Verdict.FAIL
+
+
 def test_negative_trials_raises_value_error():
     bad = CaseRunResult(case_id="c", title="c", priority="P1", trials=-1, passes=0)
     with pytest.raises(ValueError, match="non-negative"):

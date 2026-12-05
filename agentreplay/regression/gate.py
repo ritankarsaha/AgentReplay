@@ -79,6 +79,18 @@ def _verdict_for_case(
             reason="0 trials were run for this case — treat as unproven, not passing",
         )
 
+    if not result.has_assertions:
+        return CaseVerdict(
+            case_id=result.case_id,
+            title=result.title,
+            priority=result.priority,
+            trials=result.trials,
+            passes=result.passes,
+            pass_rate=result.pass_rate,
+            verdict=Verdict.INSUFFICIENT_EVIDENCE,
+            reason="case has no assertions — treat as insufficient evidence, not passing",
+        )
+
     threshold = thresholds.get(result.priority, DEFAULT_THRESHOLDS.get(result.priority, PriorityThreshold(fail_below=1.0)))
     rate = result.pass_rate
 

@@ -112,6 +112,17 @@ def test_case_run_result_pass_rate_is_zero_for_zero_trials():
 
     result = CaseRunResult(case_id="c", title="t", priority="P1", trials=0, passes=0)
     assert result.pass_rate == 0.0
+    assert result.has_assertions is True
+
+
+def test_run_case_marks_missing_or_noop_assertion_spec_as_no_assertions():
+    none_result = run_case(_make_case(assertion_spec=None), trials=2)
+    noop_result = run_case(_make_case(assertion_spec={"no_exception": False}), trials=2)
+    active_result = run_case(_make_case(), trials=2)
+
+    assert none_result.has_assertions is False
+    assert noop_result.has_assertions is False
+    assert active_result.has_assertions is True
 
 
 @pytest.mark.parametrize("bad_trials", [0, -1, -5, False, True])

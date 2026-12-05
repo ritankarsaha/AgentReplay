@@ -332,6 +332,22 @@ def assert_semantic(
     assert judgment.passes, f"semantic judge rejected the output: {judgment.reasoning}"
 
 
+def has_assertions(spec: Optional[dict]) -> bool:
+    """Return True if `spec` enables at least one effective assertion check."""
+    if not spec:
+        return False
+    rubric = spec.get("semantic_rubric")
+    has_rubric = bool(rubric.strip()) if isinstance(rubric, str) else bool(rubric)
+    return bool(
+        spec.get("no_exception", True)
+        or spec.get("must_call_tools")
+        or spec.get("must_not_call_tools")
+        or spec.get("max_steps") is not None
+        or spec.get("output_checks")
+        or has_rubric
+    )
+
+
 def run_assertion_spec(
     spec: Optional[dict],
     *,

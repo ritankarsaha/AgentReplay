@@ -358,3 +358,42 @@ def test_run_assertion_spec_applies_output_checks_and_template_renders_them():
     source = render_test_module(fixture_module="fx", entrypoint="a:b", run_id="r1", assertion_spec=spec)
     assert "OUTPUT_CHECKS = [{'path': 'n', 'op': 'lte', 'value': 1}]" in source
     compile(source, "t.py", "exec")
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        None,
+        {},
+        {"no_exception": False},
+        {
+            "must_call_tools": [],
+            "must_not_call_tools": [],
+            "max_steps": None,
+            "no_exception": False,
+            "output_checks": [],
+            "semantic_rubric": "   ",
+        },
+    ],
+)
+def test_has_assertions_false_for_empty_or_noop_specs(spec):
+    from agentreplay.testgen.assertions import has_assertions
+
+    assert has_assertions(spec) is False
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"no_exception": True},
+        {"no_exception": False, "must_call_tools": ["search"]},
+        {"no_exception": False, "must_not_call_tools": ["delete"]},
+        {"no_exception": False, "max_steps": 0},
+        {"no_exception": False, "output_checks": [{"path": "x", "op": "eq", "value": 1}]},
+        {"no_exception": False, "semantic_rubric": "must be concise"},
+    ],
+)
+def test_has_assertions_true_when_any_check_enabled(spec):
+    from agentreplay.testgen.assertions import has_assertions
+
+    assert has_assertions(spec) is True
