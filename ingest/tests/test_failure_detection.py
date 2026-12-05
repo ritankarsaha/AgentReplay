@@ -4,6 +4,11 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+from app.classifier import ClassificationResult, classify_run_async
+from app.config import Settings
+from app.db import get_db
+from app.main import app
+
 from .conftest import TEST_PROJECT_ID, auth_headers
 
 
@@ -200,3 +205,257 @@ async def test_fail_span_with_error_payload_round_trips(client):
     body = resp.json()
     fail_span_out = next(s for s in body["spans"] if s["name"] == "agentreplay.fail")
     assert fail_span_out["error"] == {"type": "ValueError", "message": "boom"}
+
+
+async def test_older_out_of_order_fail_batch_does_not_overwrite_newer_marker(client):
+    base = datetime.now(timezone.utc)
+    newer = [
+        _fail_span(
+            run_id="run-ooo-old-late",
+            span_id="fail-new",
+            started_at=base + timedelta(seconds=10),
+            failure_class="newer_class",
+            pointed_span_id="newer-culprit",
+        )
+    ]
+    older = [
+        _fail_span(
+            run_id="run-ooo-old-late",
+            span_id="fail-old",
+            started_at=base,
+            failure_class="older_class",
+            pointed_span_id="older-culprit",
+        )
+    ]
+
+    await client.post(
+        "/v1/spans", json={"project_id": TEST_PROJECT_ID, "spans": newer}, headers=auth_headers()
+    )
+    await client.post(
+        "/v1/spans", json={"project_id": TEST_PROJECT_ID, "spans": older}, headers=auth_headers()
+    )
+
+    resp = await client.get("/v1/runs/run-ooo-old-late", headers=auth_headers())
+    body = resp.json()
+    assert body["status"] == "failure"
+    assert body["failure_class"] == "newer_class"
+    assert body["root_span_id"] == "newer-culprit"
+
+
+async def test_newer_out_of_order_fail_batch_replaces_older_marker_atomically(client):
+    """A newer explicit marker replaces both failure_class and root_span_id as one unit."""
+    base = datetime.now(timezone.utc)
+    older = [
+        _fail_span(
+            run_id="run-ooo-new-late",
+            span_id="fail-old",
+            started_at=base,
+            failure_class="older_class",
+            pointed_span_id="older-culprit",
+        )
+    ]
+    newer_without_class = [
+        _fail_span(
+            run_id="run-ooo-new-late",
+            span_id="fail-new",
+            started_at=base + timedelta(seconds=10),
+            failure_class=None,
+            pointed_span_id="newer-culprit",
+        )
+    ]
+
+    await client.post(
+        "/v1/spans", json={"project_id": TEST_PROJECT_ID, "spans": older}, headers=auth_headers()
+    )
+    await client.post(
+        "/v1/spans",
+        json={"project_id": TEST_PROJECT_ID, "spans": newer_without_class},
+        headers=auth_headers(),
+    )
+
+    resp = await client.get("/v1/runs/run-ooo-new-late", headers=auth_headers())
+    body = resp.json()
+    assert body["status"] == "failure"
+    assert body["failure_class"] is None
+    assert body["root_span_id"] == "newer-culprit"
+
+
+async def test_retry_of_older_or_same_fail_batch_does_not_replace_newer_marker(client):
+    base = datetime.now(timezone.utc)
+    newer = [
+        _fail_span(
+            run_id="run-ooo-retry",
+            span_id="fail-new",
+            started_at=base + timedelta(seconds=10),
+            failure_class="newer_class",
+            pointed_span_id="newer-culprit",
+        )
+    ]
+    older = [
+        _fail_span(
+            run_id="run-ooo-retry",
+            span_id="fail-old",
+            started_at=base,
+            failure_class="older_class",
+            pointed_span_id="older-culprit",
+        )
+    ]
+
+    for batch in (newer, older, older, newer):
+        resp = await client.post(
+            "/v1/spans", json={"project_id": TEST_PROJECT_ID, "spans": batch}, headers=auth_headers()
+        )
+        assert resp.status_code == 202
+
+    resp = await client.get("/v1/runs/run-ooo-retry", headers=auth_headers())
+    body = resp.json()
+    assert body["failure_class"] == "newer_class"
+    assert body["root_span_id"] == "newer-culprit"
+    assert len(body["spans"]) == 2
+
+
+async def test_equal_timestamp_fail_batches_preserve_incumbent_marker(client):
+    """Stable ties: equal-timestamp batches and partial retries do not displace the incumbent."""
+    ts = datetime.now(timezone.utc)
+    first_in_tie = _fail_span(
+        run_id="run-tie-batch",
+        span_id="fail-tie-1",
+        started_at=ts,
+        failure_class="first_class",
+        pointed_span_id="culprit-1",
+    )
+    second_in_tie = _fail_span(
+        run_id="run-tie-batch",
+        span_id="fail-tie-2",
+        started_at=ts,
+        failure_class="second_class",
+        pointed_span_id="culprit-2",
+    )
+
+    await client.post(
+        "/v1/spans", json={"project_id": TEST_PROJECT_ID, "spans": [first_in_tie]}, headers=auth_headers()
+    )
+    await client.post(
+        "/v1/spans", json={"project_id": TEST_PROJECT_ID, "spans": [second_in_tie]}, headers=auth_headers()
+    )
+
+    resp = await client.get("/v1/runs/run-tie-batch", headers=auth_headers())
+    body = resp.json()
+    assert body["failure_class"] == "first_class"
+    assert body["root_span_id"] == "culprit-1"
+
+    # Retrying an earlier fail span from a same-timestamp multi-fail batch keeps the batch winner.
+    same_ts_early = _fail_span(
+        run_id="run-tie-retry",
+        span_id="fail-same-a",
+        started_at=ts,
+        failure_class="early_in_batch",
+        pointed_span_id="culprit-a",
+    )
+    same_ts_late = _fail_span(
+        run_id="run-tie-retry",
+        span_id="fail-same-b",
+        started_at=ts,
+        failure_class="late_in_batch",
+        pointed_span_id="culprit-b",
+    )
+    await client.post(
+        "/v1/spans",
+        json={"project_id": TEST_PROJECT_ID, "spans": [same_ts_early, same_ts_late]},
+        headers=auth_headers(),
+    )
+    await client.post(
+        "/v1/spans",
+        json={"project_id": TEST_PROJECT_ID, "spans": [same_ts_early]},
+        headers=auth_headers(),
+    )
+
+    retry_body = (await client.get("/v1/runs/run-tie-retry", headers=auth_headers())).json()
+    assert retry_body["failure_class"] == "late_in_batch"
+    assert retry_body["root_span_id"] == "culprit-b"
+
+
+async def test_mixed_timezone_offsets_compare_fail_markers_in_utc(client):
+    plus_0530 = timezone(timedelta(hours=5, minutes=30))
+    early_utc_late_wall = datetime(2026, 6, 1, 12, 0, 0, tzinfo=plus_0530)  # 06:30 UTC
+    later_utc = datetime(2026, 6, 1, 8, 0, 0, tzinfo=timezone.utc)  # 08:00 UTC
+
+    early_span = _fail_span(
+        run_id="run-tz-order",
+        span_id="fail-early-utc",
+        started_at=early_utc_late_wall,
+        failure_class="earlier_utc",
+        pointed_span_id="culprit-early",
+    )
+    later_span = _fail_span(
+        run_id="run-tz-order",
+        span_id="fail-later-utc",
+        started_at=later_utc,
+        failure_class="later_utc",
+        pointed_span_id="culprit-late",
+    )
+
+    await client.post(
+        "/v1/spans", json={"project_id": TEST_PROJECT_ID, "spans": [later_span]}, headers=auth_headers()
+    )
+    await client.post(
+        "/v1/spans", json={"project_id": TEST_PROJECT_ID, "spans": [early_span]}, headers=auth_headers()
+    )
+
+    body = (await client.get("/v1/runs/run-tz-order", headers=auth_headers())).json()
+    assert body["failure_class"] == "later_utc"
+    assert body["root_span_id"] == "culprit-late"
+
+
+async def test_late_fail_batch_does_not_overwrite_classifier_verdict(client):
+    base = datetime.now(timezone.utc)
+    culprit_span = _span(run_id="run-classified", span_id="culprit-from-trace", started_at=base)
+    initial_fail = _fail_span(
+        run_id="run-classified",
+        span_id="fail-initial",
+        started_at=base + timedelta(seconds=1),
+        failure_class="explicit_initial",
+        pointed_span_id="fail-initial",
+    )
+    await client.post(
+        "/v1/spans",
+        json={"project_id": TEST_PROJECT_ID, "spans": [culprit_span, initial_fail]},
+        headers=auth_headers(),
+    )
+
+    db_gen = app.dependency_overrides[get_db]()
+    session = await anext(db_gen)
+    try:
+        await classify_run_async(
+            "run-classified",
+            session,
+            Settings(),
+            classify_fn=lambda *_: ClassificationResult(
+                failure_class="tool_execution_error",
+                culprit_span_id="culprit-from-trace",
+                diagnosis="tool output broke schema",
+                suggested_assertion={"type": "no_exception"},
+                model="test-model",
+                backend="test-backend",
+            ),
+        )
+    finally:
+        await db_gen.aclose()
+
+    newer_late_fail = _fail_span(
+        run_id="run-classified",
+        span_id="fail-late-explicit",
+        started_at=base + timedelta(seconds=30),
+        failure_class="late_explicit",
+        pointed_span_id="late-culprit",
+    )
+    await client.post(
+        "/v1/spans",
+        json={"project_id": TEST_PROJECT_ID, "spans": [newer_late_fail]},
+        headers=auth_headers(),
+    )
+
+    body = (await client.get("/v1/runs/run-classified", headers=auth_headers())).json()
+    assert body["classification_status"] == "done"
+    assert body["failure_class"] == "tool_execution_error"
+    assert body["root_span_id"] == "culprit-from-trace"

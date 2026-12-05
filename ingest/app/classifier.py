@@ -4,7 +4,9 @@ On `status="failure"` (set by chunk 3.5's `agentreplay.fail()` / auto-detect-
 on-exception), a Celery job (`tasks.py`) sends a trace summary to an LLM with
 the MAST taxonomy (`mast.py`) via a forced tool call, and writes the result
 back onto the `runs` row: `failure_class`/`root_span_id` (overwriting
-whatever 3.5 set, since the classifier's verdict is authoritative) plus the
+whatever 3.5 set, since the classifier's verdict is authoritative — and once
+`classification_status == "done"`, subsequent or late `agentreplay.fail()`
+batches in `crud.upsert_run()` will not overwrite them) plus the
 new `classification_status`/`diagnosis` columns.
 
 Backend-swappable ("sonnet" | "nim" | "meta"; CLAUDE.md §5 NIM cost-cutting track, scoped to "the

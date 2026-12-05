@@ -27,6 +27,11 @@ HALT_SPAN_NAME = "agentreplay.halt"
 _INCIDENT_KINDS = {"scope_violation": "scope_violation", "spend_gate": "spend_breach"}
 
 
+def _as_utc(ts: datetime) -> datetime:
+    """Normalize naive or offset-aware timestamps to UTC for safe comparison and storage."""
+    return ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts.astimezone(timezone.utc)
+
+
 def _insert(session: AsyncSession, table: Table):
     """Dialect-appropriate `INSERT ... ON CONFLICT` builder (Postgres prod / SQLite tests)."""
     if session.bind is not None and session.bind.dialect.name == "postgresql":
@@ -96,6 +101,7 @@ async def upsert_run(
     status: Optional[str] = None,
     failure_class: Optional[str] = None,
     root_span_id: Optional[str] = None,
+    update_failure_marker: bool = False,
 ) -> None:
     """Lazily create a `runs` row on first span seen for `run_id`, else bump `last_seen_at`.
 
@@ -112,8 +118,17 @@ async def upsert_run(
     on conflict) or `"failure"` when this batch carries a fail signal
     (`_failure_signals()`). Escalate-only: once a run is `"failure"`, a
     later batch without a fail signal can never flip it back to `"ok"`.
-    `failure_class`/`root_span_id` use the same latest-non-null-wins
-    COALESCE convention as `agent_version`/`framework`.
+
+    Precedence for `failure_class` and `root_span_id`:
+    1. Classifier output (`classification_status == "done"`) is authoritative:
+       once classified, late or retried explicit `agentreplay.fail()` batches
+       never overwrite `failure_class` or `root_span_id`.
+    2. Before classification completes, the chronologically newest explicit
+       `agentreplay.fail()` marker (by span `started_at`, UTC-normalized) wins.
+       `ingest_batch()` sets `update_failure_marker=True` only when the batch's
+       winning marker is strictly newer than any already-persisted fail span,
+       so older batches, equal-timestamp ties across batches, and retries keep
+       the incumbent marker untouched.
     """
     table = Run.__table__
     stmt = _insert(session, table).values(
@@ -127,6 +142,18 @@ async def upsert_run(
         failure_class=failure_class,
         root_span_id=root_span_id,
     )
+    if update_failure_marker:
+        failure_class_expr = case(
+            (table.c.classification_status == "done", table.c.failure_class),
+            else_=stmt.excluded.failure_class,
+        )
+        root_span_id_expr = case(
+            (table.c.classification_status == "done", table.c.root_span_id),
+            else_=stmt.excluded.root_span_id,
+        )
+    else:
+        failure_class_expr = table.c.failure_class
+        root_span_id_expr = table.c.root_span_id
     stmt = stmt.on_conflict_do_update(
         index_elements=[table.c.id],
         set_={
@@ -140,21 +167,22 @@ async def upsert_run(
                 (stmt.excluded.status == "failure", "failure"),
                 else_=table.c.status,
             ),
-            "failure_class": func.coalesce(stmt.excluded.failure_class, table.c.failure_class),
-            "root_span_id": func.coalesce(stmt.excluded.root_span_id, table.c.root_span_id),
+            "failure_class": failure_class_expr,
+            "root_span_id": root_span_id_expr,
         },
     )
     await session.execute(stmt)
 
 
-def _failure_signals(spans: Sequence[SpanIn]) -> Dict[str, Tuple[Optional[str], Optional[str]]]:
+def _failure_signals(
+    spans: Sequence[SpanIn],
+) -> Dict[str, Tuple[Optional[str], Optional[str], datetime]]:
     """Scan a span batch for `agentreplay.fail()` signals, keyed by `run_id`.
 
-    Returns `{run_id: (failure_class, root_span_id)}` for every run with at
-    least one matching span in this batch. If a run has more than one (e.g.
-    the caller invoked `agentreplay.fail()` twice), the chronologically
-    latest one wins — same "most recent wins" intuition as
-    `upsert_run`'s COALESCE fields, just resolved within the batch first.
+    Returns `{run_id: (failure_class, root_span_id, started_at_utc)}` for every
+    run with at least one matching span in this batch. If a run has more than
+    one in the same batch, the chronologically latest one (UTC-normalized; later
+    in the batch on exact timestamp ties) wins.
     """
     latest: Dict[str, Tuple[Optional[str], Optional[str], datetime]] = {}
     for span in spans:
@@ -162,10 +190,11 @@ def _failure_signals(spans: Sequence[SpanIn]) -> Dict[str, Tuple[Optional[str], 
             continue
         failure_class = span.input.get("failure_class") if span.input else None
         root_span_id = (span.input.get("span_id") if span.input else None) or span.id
+        span_ts = _as_utc(span.started_at)
         existing = latest.get(span.run_id)
-        if existing is None or span.started_at >= existing[2]:
-            latest[span.run_id] = (failure_class, root_span_id, span.started_at)
-    return {run_id: (fc, rsid) for run_id, (fc, rsid, _) in latest.items()}
+        if existing is None or span_ts >= existing[2]:
+            latest[span.run_id] = (failure_class, root_span_id, span_ts)
+    return latest
 
 
 def _halt_signals(spans: Sequence[SpanIn]) -> Dict[str, SpanIn]:
@@ -228,7 +257,7 @@ async def insert_spans(session: AsyncSession, spans: Sequence[SpanIn]) -> int:
             "input": s.input,
             "output": s.output,
             "error": s.error,
-            "started_at": s.started_at,
+            "started_at": _as_utc(s.started_at),
             "duration_ms": s.duration_ms,
             "fingerprint": s.fingerprint,
         }
@@ -263,10 +292,11 @@ async def ingest_batch(
     # Tenancy guard: `runs.id` is globally unique, so without this a project
     # could append spans to (and bump) another project's run by reusing its id.
     batch_run_ids = {s.run_id for s in spans}
-    owners = await session.execute(
-        select(Run.id, Run.project_id).where(Run.id.in_(batch_run_ids))
+    run_rows = await session.execute(
+        select(Run.id, Run.project_id, Run.classification_status).where(Run.id.in_(batch_run_ids))
     )
-    if any(owner != project_id for _, owner in owners):
+    existing_runs = {run_id: (owner, cls_status) for run_id, owner, cls_status in run_rows}
+    if any(owner != project_id for owner, _ in existing_runs.values()):
         raise ForeignRunError("run_id belongs to a different project")
 
     first_seen: dict[str, datetime] = {}
@@ -280,8 +310,33 @@ async def ingest_batch(
     failure_signals = _failure_signals(spans)
     halt_signals = _halt_signals(spans)
 
+    persisted_latest_fail: dict[str, datetime] = {}
+    if failure_signals:
+        fail_rows = await session.execute(
+            select(SpanModel.run_id, SpanModel.started_at).where(
+                SpanModel.run_id.in_(failure_signals.keys()),
+                SpanModel.type == FAILURE_SPAN_TYPE,
+                SpanModel.name == FAILURE_SPAN_NAME,
+            )
+        )
+        for run_id, fail_started_at in fail_rows:
+            fail_ts = _as_utc(fail_started_at)
+            prev_ts = persisted_latest_fail.get(run_id)
+            if prev_ts is None or fail_ts > prev_ts:
+                persisted_latest_fail[run_id] = fail_ts
+
     for run_id, started_at in first_seen.items():
-        failure_class, root_span_id = failure_signals.get(run_id, (None, None))
+        if run_id in failure_signals:
+            failure_class, root_span_id, batch_fail_ts = failure_signals[run_id]
+            persisted_fail_ts = persisted_latest_fail.get(run_id)
+            is_classified = existing_runs.get(run_id, (None, None))[1] == "done"
+            # Strict `>` keeps the incumbent marker on equal timestamps and retries.
+            update_failure_marker = (not is_classified) and (
+                persisted_fail_ts is None or batch_fail_ts > persisted_fail_ts
+            )
+        else:
+            failure_class, root_span_id, update_failure_marker = None, None, False
+
         await upsert_run(
             session,
             project_id=project_id,
@@ -293,6 +348,7 @@ async def ingest_batch(
             status="halted" if run_id in halt_signals else ("failure" if run_id in failure_signals else None),
             failure_class=failure_class,
             root_span_id=root_span_id,
+            update_failure_marker=update_failure_marker,
         )
 
     accepted = await insert_spans(session, spans)
