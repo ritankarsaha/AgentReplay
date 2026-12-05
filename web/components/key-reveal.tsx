@@ -31,7 +31,7 @@ export function KeyReveal({ project, rotated }: { project: ProjectWithKey; rotat
 
       <div className="flex flex-col gap-3">
         {[
-          ["1 · install", "pip install agentreplay"],
+          ["1 · install", "pip install agentreplay-sdk"],
           ["2 · set your key", exportLine],
           ["3 · instrument your agent", INIT_SNIPPET],
           ["4 · verify", "agentreplay doctor"],

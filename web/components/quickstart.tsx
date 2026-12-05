@@ -47,7 +47,7 @@ export function Quickstart({
         </p>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        <Snippet label="1 · install" code="pip install agentreplay" />
+        <Snippet label="1 · install" code="pip install agentreplay-sdk" />
         <Snippet label="2 · set your key" code="export AGENTREPLAY_API_KEY=ar_..." />
         <Snippet label="3 · instrument your agent" code={INIT_SNIPPET} />
         <Snippet label="Not seeing anything? Check your setup" code="agentreplay doctor" />

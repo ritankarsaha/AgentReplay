@@ -1,15 +1,45 @@
 version: 2
+# `cooldown` delays version updates (not security updates) so a freshly published,
+# possibly compromised release is not proposed on day zero. Security advisories
+# bypass the cooldown by design.
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
     groups:
       actions: { patterns: ["*"] }
     commit-message: { prefix: "chore(ci)", include: scope }
     labels: [dependencies]
+  # Local composite action (.github/actions/agentreplay-gate) is NOT covered by the
+  # entry above, which only scans /.github/workflows.
+  - package-ecosystem: github-actions
+    directory: /.github/actions/agentreplay-gate
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups:
+      actions: { patterns: ["*"] }
+    commit-message: { prefix: "chore(ci)", include: scope }
+    labels: [dependencies]
+  - package-ecosystem: docker
+    directory: /ingest
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    commit-message: { prefix: "chore(docker)" }
+    labels: [dependencies]
+  # Hash-locked toolchain used by release.yml (build, hatchling, twine, cyclonedx).
+  - package-ecosystem: pip
+    directory: /release
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups:
+      release-toolchain: { patterns: ["*"] }
+    commit-message: { prefix: "chore(release)" }
+    labels: [dependencies]
   - package-ecosystem: pip
     directory: /
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
     groups:
       python-sdk: { update-types: [minor, patch] }
     commit-message: { prefix: "chore(deps)" }
@@ -17,6 +47,7 @@ updates:
   - package-ecosystem: pip
     directory: /ingest
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
     groups:
       python-ingest: { update-types: [minor, patch] }
     commit-message: { prefix: "chore(deps)" }
@@ -24,6 +55,7 @@ updates:
   - package-ecosystem: npm
     directory: /web
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
     open-pull-requests-limit: 5
     groups:
       web-minor-patch: { update-types: [minor, patch] }

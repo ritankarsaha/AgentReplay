@@ -111,4 +111,7 @@ Checklist:
 
 ## Releasing (maintainers)
 
-Tag `vX.Y.Z` on `main` after CI is green and the changelog is updated.
+Releases are tag-driven and automated: bump `agentreplay/version.py`, update the changelog,
+merge to `main`, then push a `vX.Y.Z` tag. See [docs/releasing.md](docs/releasing.md) for the
+checklist, the one-time PyPI/environment setup and how to verify a release. Never upload to
+PyPI by hand.

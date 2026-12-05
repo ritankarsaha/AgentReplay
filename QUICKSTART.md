@@ -8,7 +8,7 @@ API key immediately: only a hash is stored, so it can't be shown again (you can
 rotate it any time, which invalidates the old one).
 
 ```bash
-pip install agentreplay          # extras: agentreplay[anthropic], [openai], [langgraph]
+pip install agentreplay-sdk      # extras: agentreplay-sdk[anthropic], [openai], [langgraph]
 export AGENTREPLAY_API_KEY=ar_...
 # Only if you self-host or aren't using the default hosted API:
 # export AGENTREPLAY_ENDPOINT=https://your-ingest.example.com
@@ -182,7 +182,7 @@ Give the agent an identity and a signed scope manifest; every tool call is check
 against it, violations are denied, recorded, halt the run and lower the agent's trust score.
 
 ```bash
-pip install 'agentreplay[controlplane]'
+pip install 'agentreplay-sdk[controlplane]'
 agentreplay agent init support-bot --tools lookup_order,issue_refund --max-calls 20 --max-spend 5000
 ```
 

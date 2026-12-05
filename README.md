@@ -1,5 +1,7 @@
 # AgentReplay
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/ritankarsaha/AgentReplay/badge)](https://scorecard.dev/viewer/?uri=github.com/ritankarsaha/AgentReplay)
+
 **The flight recorder for AI agents.** When an agent fails in production, you
 usually can't reproduce it. AgentReplay records every LLM call and tool call,
 replays the failure deterministically on your machine, and turns it into a
@@ -27,7 +29,7 @@ production failure → deterministic replay → regression test → CI gate
 2. Install and instrument:
 
 ```bash
-pip install agentreplay
+pip install agentreplay-sdk
 export AGENTREPLAY_API_KEY=ar_...
 agentreplay doctor          # checks your key + connectivity, sends a test span
 ```
@@ -44,6 +46,9 @@ agentreplay.shutdown()      # flush before exit (also runs automatically at exit
 
 Your runs appear in the dashboard. See **[QUICKSTART.md](QUICKSTART.md)** for
 tools, failures, redaction, replay, test generation and CI.
+
+Runnable, offline examples for every supported framework (Anthropic, OpenAI, LangChain,
+LangGraph, CrewAI, LiteLLM, OpenAI Agents SDK) live in **[examples/](examples/README.md)**.
 
 ## Repository layout and licensing
 

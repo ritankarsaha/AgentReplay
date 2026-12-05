@@ -79,7 +79,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     agent_parser = subparsers.add_parser(
-        "agent", help="Govern an agent: signed scope manifest, enforcement, revocation (needs agentreplay[controlplane])"
+        "agent", help="Govern an agent: signed scope manifest, enforcement, revocation (needs agentreplay-sdk[controlplane])"
     )
     agent_sub = agent_parser.add_subparsers(dest="agent_command", required=True)
     agent_init = agent_sub.add_parser("init", help="Create the agent's identity and publish its scope manifest")
@@ -477,7 +477,7 @@ def _cmd_agent(args: argparse.Namespace) -> int:
     except ImportError as exc:
         print(
             f"agentreplay: governance needs the control plane extra ({exc}).\n"
-            "  pip install 'agentreplay[controlplane]'",
+            "  pip install 'agentreplay-sdk[controlplane]'",
             file=sys.stderr,
         )
         return 1

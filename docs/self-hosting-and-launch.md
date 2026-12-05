@@ -43,16 +43,15 @@ UPDATE projects SET owner_email = 'you@example.com' WHERE id = 'resume-bot';
 
 ## 4. Publish the SDK to PyPI
 
-```bash
-python -m pip install build twine
-python -m build            # dist/agentreplay-0.1.0*.whl + .tar.gz
-twine check dist/*
-twine upload dist/*        # irreversible: a version can never be re-uploaded
-```
+Done by CI, not by hand: push a `vX.Y.Z` tag and approve the `release` environment. The workflow
+builds reproducibly, attests provenance and an SBOM, and publishes with PyPI trusted publishing.
+Follow [releasing.md](releasing.md) (including its one-time setup) -- never `twine upload` from
+a laptop, that bypasses the checks and the provenance.
 
-The `agentreplay` name must be available on PyPI -- check before you build
-anything around it. Until published, `pip install agentreplay` in the docs and
-dashboard will fail.
+The distribution is named `agentreplay-sdk` (the import package is still `agentreplay`): the bare
+`agentreplay` name on PyPI belongs to an unrelated project. `agentreplay-sdk` was unclaimed on
+2026-12-05; the first publish via a *pending* trusted publisher claims it. Until then,
+`pip install agentreplay-sdk` in the docs and dashboard will fail.
 
 ## 5. Known operational limits
 

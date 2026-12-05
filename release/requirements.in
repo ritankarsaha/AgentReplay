@@ -1,0 +1,7 @@
+# Toolchain for .github/workflows/release.yml. Installed with --require-hashes, and the wheel is
+# built with --no-isolation so hatchling (and its deps) are hash-verified too, not just pinned.
+# Regenerate: uv pip compile --python-version 3.12 --generate-hashes release/requirements.in -o release/requirements.txt
+build
+hatchling==1.27.0   # must match [build-system] in pyproject.toml (checked by the release workflow)
+twine
+cyclonedx-bom

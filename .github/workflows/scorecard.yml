@@ -1,0 +1,53 @@
+name: Scorecard
+
+# OpenSSF Scorecard: scores this repo's supply-chain posture and publishes the result
+# (badge in README, https://scorecard.dev/viewer/?uri=github.com/ritankarsaha/AgentReplay).
+# publish_results requires this file to stay simple: no top-level write permissions, no env,
+# only allow-listed actions. Results also land in the Security tab as SARIF.
+on:
+  branch_protection_rule: # re-score when protection rules change
+  schedule:
+    - cron: "41 5 * * 2" # weekly
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: scorecard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    if: github.repository == 'ritankarsaha/AgentReplay'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write # upload SARIF to code scanning
+      id-token: write # publish results to the public Scorecard API (OIDC)
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Run analysis
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+
+      - name: Keep SARIF as a workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scorecard-sarif
+          path: results.sarif
+          retention-days: 5
+
+      - name: Upload to code scanning
+        uses: github/codeql-action/upload-sarif@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3.39.5
+        with:
+          sarif_file: results.sarif
+          category: scorecard

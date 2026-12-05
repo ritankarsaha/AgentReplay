@@ -23,12 +23,20 @@ jobs:
   gate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: <your-org>/agent-replay/.github/actions/agentreplay-gate@main
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # Pin to a full commit SHA, not @main or a tag: a moving ref lets whoever controls it
+      # change what runs with your API key. The comment lets Dependabot keep it current.
+      - uses: ritankarsaha/AgentReplay/.github/actions/agentreplay-gate@<full-commit-sha> # <tag>
         with:
           api-key: ${{ secrets.AGENTREPLAY_API_KEY }}
+          agentreplay-version: "0.1.0" # pin the SDK the action installs (the action ref does not)
           trials: "3"
 ```
+
+The action ref pins the *action*; `agentreplay-version` pins the `agentreplay-sdk`
+package it installs from PyPI. Pin both. Leaving the version empty installs the newest release.
 
 Register cases first (via the API; there is no viewer button for this yet):
 
