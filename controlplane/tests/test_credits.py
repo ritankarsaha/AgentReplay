@@ -5,6 +5,77 @@ import pytest
 from controlplane.scripts import credits
 
 
+@pytest.mark.parametrize("budget", ["0", "-1", "nan", "inf", "-inf"])
+def test_rejects_invalid_budget(monkeypatch, budget, tmp_path, capsys):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["credits", "--budget", budget, "--ledger", str(tmp_path / "missing.jsonl")],
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        credits.main()
+
+    assert exc.value.code == 2
+    assert "budget" in capsys.readouterr().err.lower()
+
+
+@pytest.mark.parametrize("prior", ["-1", "nan", "inf", "-inf"])
+def test_rejects_invalid_prior(monkeypatch, prior, tmp_path, capsys):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["credits", "--prior", prior, "--ledger", str(tmp_path / "missing.jsonl")],
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        credits.main()
+
+    assert exc.value.code == 2
+    assert "prior" in capsys.readouterr().err.lower()
+
+
+def test_valid_budget_reports_percentage_and_remaining(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "credits",
+            "--budget",
+            "10",
+            "--prior",
+            "2",
+            "--ledger",
+            str(tmp_path / "missing.jsonl"),
+        ],
+    )
+
+    assert credits.main() == 0
+
+    output = capsys.readouterr().out
+    assert "20.0%" in output
+    assert "remaining $8.00" in output
+
+
+def test_exceeding_threshold_returns_one(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "credits",
+            "--budget",
+            "10",
+            "--prior",
+            "7",
+            "--ledger",
+            str(tmp_path / "missing.jsonl"),
+        ],
+    )
+
+    assert credits.main() == 1
+    assert "OVER 60% of budget" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     ("argument", "value"),
     [
