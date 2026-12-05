@@ -28,6 +28,7 @@ export function computeTimeBounds(spans: SpanOut[]): TimeBounds {
 }
 
 const MIN_WIDTH_PCT = 0.6;
+const MAX_OFFSET_PCT = 100 - MIN_WIDTH_PCT;
 
 /** Position (as percentages of `bounds.totalMs`) of a span's waterfall bar. */
 export function timelinePosition(
@@ -35,7 +36,8 @@ export function timelinePosition(
   bounds: TimeBounds
 ): { offsetPct: number; widthPct: number } {
   const start = new Date(span.started_at).getTime();
-  const offsetPct = Math.max(((start - bounds.startMs) / bounds.totalMs) * 100, 0);
+  const rawOffsetPct = ((start - bounds.startMs) / bounds.totalMs) * 100;
+  const offsetPct = Math.min(Math.max(rawOffsetPct, 0), MAX_OFFSET_PCT);
   const rawWidthPct = (span.duration_ms / bounds.totalMs) * 100;
   const widthPct = Math.min(Math.max(rawWidthPct, MIN_WIDTH_PCT), 100 - offsetPct);
 
