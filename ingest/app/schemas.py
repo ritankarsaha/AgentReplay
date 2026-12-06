@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, List, Optional
+from typing import Any, List, Literal, Optional
 
+CasePriority = Literal["P0", "P1", "P2"]
 from pydantic import BaseModel, Field
 
 from .models import LoginEvent, RegressionCase, Run, SpanModel, TestResult
@@ -168,7 +169,7 @@ class RegisterCaseRequest(BaseModel):
     run_id: str
     entrypoint: str
     title: Optional[str] = None
-    priority: str = "P1"
+    priority: CasePriority = "P1"
     created_by: Optional[str] = None
 
 
@@ -182,7 +183,7 @@ class CaptureProductionRequest(BaseModel):
     tool_spans: List[dict] = []
     assertion_spec: Optional[dict] = None
     title: Optional[str] = None
-    priority: str = "P1"
+    priority: CasePriority = "P1"
     source_case_key: Optional[str] = None
     incident_id: Optional[str] = None
     external_url: Optional[str] = None
