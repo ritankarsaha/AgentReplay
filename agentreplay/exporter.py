@@ -5,7 +5,10 @@ import json
 import math
 import sys
 import threading
-from typing import List, Optional
+import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from typing import Callable, List, Optional
 
 import httpx
 
@@ -16,6 +19,9 @@ from .span import Span
 
 DEFAULT_FLUSH_INTERVAL = 5.0  # seconds
 DEFAULT_MAX_BATCH_SIZE = 100
+DEFAULT_MAX_RETRIES = 3
+DEFAULT_BASE_BACKOFF = 0.5
+DEFAULT_MAX_BACKOFF = 10.0
 
 MAX_SPAN_BYTES = 1_000_000
 
@@ -29,11 +35,14 @@ def _build_client(config: Config) -> httpx.Client:
 def validate_exporter_config(
     flush_interval: float = DEFAULT_FLUSH_INTERVAL,
     max_batch_size: int = DEFAULT_MAX_BATCH_SIZE,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    base_backoff: float = DEFAULT_BASE_BACKOFF,
+    max_backoff: float = DEFAULT_MAX_BACKOFF,
 ) -> None:
     """Validate exporter timing and batching settings before creating an exporter.
 
-    Raises ConfigurationError if `max_batch_size` is not a positive integer or
-    `flush_interval` is not a finite positive number.
+    Raises ConfigurationError if batching, retry, or timing settings are
+    outside their supported ranges.
     """
     if (
         isinstance(max_batch_size, bool)
@@ -52,13 +61,28 @@ def validate_exporter_config(
         raise ConfigurationError(
             f"flush_interval must be a finite positive number (> 0), got {flush_interval!r}"
         )
+    if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
+        raise ConfigurationError(
+            f"max_retries must be a non-negative integer (>= 0), got {max_retries!r}"
+        )
+    for name, value in (("base_backoff", base_backoff), ("max_backoff", max_backoff)):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+        ):
+            raise ConfigurationError(
+                f"{name} must be a finite non-negative number (>= 0), got {value!r}"
+            )
 
 
 class BackgroundExporter:
     """Drains the SpanCollector and POSTs batches to the ingest API on a timer.
 
-    Best-effort: a batch that fails to send (network error or 4xx/5xx) is
-    logged to stderr and dropped — there is no on-disk retry queue in v1.
+    Best-effort: transient failures are retried a bounded number of times;
+    batches that still fail are logged to stderr and dropped. There is no
+    on-disk retry queue in v1.
     """
 
     def __init__(
@@ -68,12 +92,26 @@ class BackgroundExporter:
         flush_interval: float = DEFAULT_FLUSH_INTERVAL,
         max_batch_size: int = DEFAULT_MAX_BATCH_SIZE,
         client: Optional[httpx.Client] = None,
+        max_retries: int = DEFAULT_MAX_RETRIES,
+        base_backoff: float = DEFAULT_BASE_BACKOFF,
+        max_backoff: float = DEFAULT_MAX_BACKOFF,
+        sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
-        validate_exporter_config(flush_interval=flush_interval, max_batch_size=max_batch_size)
+        validate_exporter_config(
+            flush_interval=flush_interval,
+            max_batch_size=max_batch_size,
+            max_retries=max_retries,
+            base_backoff=base_backoff,
+            max_backoff=max_backoff,
+        )
         self._config = config
         self._collector = collector or get_collector()
         self._flush_interval = flush_interval
         self._max_batch_size = max_batch_size
+        self._max_retries = max_retries
+        self._base_backoff = float(base_backoff)
+        self._max_backoff = float(max_backoff)
+        self._sleep = sleep_fn
         self._client = client or _build_client(config)
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -140,30 +178,71 @@ class BackgroundExporter:
             body_dict["project_id"] = self._config.project_id
         body = json.dumps(body_dict, default=str).encode("utf-8")
 
-        try:
-            response = self._client.post(
-                SPANS_PATH,
-                content=body,
-                headers={
-                    "Authorization": f"Bearer {self._config.api_key}",
-                    "Content-Type": "application/json",
-                },
-            )
-            if response.status_code >= 400:
+        for attempt in range(self._max_retries + 1):
+            try:
+                response = self._client.post(
+                    SPANS_PATH,
+                    content=body,
+                    headers={
+                        "Authorization": f"Bearer {self._config.api_key}",
+                        "Content-Type": "application/json",
+                    },
+                )
+            except httpx.HTTPError as exc:
+                if attempt < self._max_retries:
+                    self._sleep(self._backoff_delay(attempt))
+                    continue
                 print(
-                    f"agentreplay: ingest returned {response.status_code} for "
-                    f"{len(payload_spans)} span(s): {response.text[:200]}",
+                    f"agentreplay: failed to export {len(payload_spans)} span(s) "
+                    f"after {attempt + 1} attempt(s): {exc}",
                     file=sys.stderr,
                 )
-                if response.status_code == 401 and not self._warned_auth:
-                    self._warned_auth = True
-                    print(
-                        "agentreplay: the API key was rejected -- check AGENTREPLAY_API_KEY, "
-                        "or run `agentreplay doctor` to diagnose your setup.",
-                        file=sys.stderr,
-                    )
-        except httpx.HTTPError as exc:
+                return
+
+            if response.status_code < 400:
+                return
+
+            retryable = (
+                response.status_code in (408, 429) or response.status_code >= 500
+            )
+            if retryable and attempt < self._max_retries:
+                delay = self._retry_after_delay(response.headers.get("Retry-After"))
+                self._sleep(delay if delay is not None else self._backoff_delay(attempt))
+                continue
+
+            self._log_response_failure(response, len(payload_spans))
+            return
+
+    def _backoff_delay(self, retry_index: int) -> float:
+        return min(self._max_backoff, self._base_backoff * (2**retry_index))
+
+    def _retry_after_delay(self, value: Optional[str]) -> Optional[float]:
+        if not value:
+            return None
+        try:
+            delay = float(value)
+        except (TypeError, ValueError):
+            try:
+                retry_at = parsedate_to_datetime(value)
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=timezone.utc)
+                delay = (retry_at - datetime.now(timezone.utc)).total_seconds()
+            except (TypeError, ValueError, OverflowError):
+                return None
+        if not math.isfinite(delay):
+            return None
+        return min(self._max_backoff, max(0.0, delay))
+
+    def _log_response_failure(self, response: httpx.Response, span_count: int) -> None:
+        print(
+            f"agentreplay: ingest returned {response.status_code} for "
+            f"{span_count} span(s): {response.text[:200]}",
+            file=sys.stderr,
+        )
+        if response.status_code == 401 and not self._warned_auth:
+            self._warned_auth = True
             print(
-                f"agentreplay: failed to export {len(payload_spans)} span(s): {exc}",
+                "agentreplay: the API key was rejected -- check AGENTREPLAY_API_KEY, "
+                "or run `agentreplay doctor` to diagnose your setup.",
                 file=sys.stderr,
             )

@@ -58,6 +58,7 @@ def _make_exporter(transport: httpx.BaseTransport, **overrides) -> BackgroundExp
     config = Config(api_key="key", project_id="proj", enabled=True)
     collector = overrides.pop("collector", None) or SpanCollector()
     client = httpx.Client(base_url="http://agentreplay.test", transport=transport)
+    overrides.setdefault("sleep_fn", lambda _: None)
     return BackgroundExporter(config, collector=collector, client=client, **overrides)
 
 
@@ -166,7 +167,7 @@ def test_all_oversized_spans_sends_no_request():
     assert collector.get_all() == []
 
 
-def test_network_error_is_logged_and_spans_dropped(capsys):
+def test_network_error_retries_then_logs_and_spans_are_dropped(capsys):
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("boom")
 
@@ -178,6 +179,7 @@ def test_network_error_is_logged_and_spans_dropped(capsys):
     exp.flush()  # must not raise
 
     assert collector.get_all() == []  # best-effort: dropped, not requeued
+    assert len(transport.requests) == 4
     captured = capsys.readouterr()
     assert "agentreplay: failed to export" in captured.err
 
@@ -192,6 +194,131 @@ def test_4xx_response_is_logged(capsys):
 
     captured = capsys.readouterr()
     assert "agentreplay: ingest returned 401" in captured.err
+    assert len(transport.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "first_failure",
+    [
+        httpx.TimeoutException("timed out"),
+        httpx.ConnectError("connection failed"),
+    ],
+)
+def test_network_failure_retries_with_identical_payload_then_recovers(first_failure):
+    responses = [first_failure, httpx.Response(202)]
+
+    def handler(request):
+        result = responses.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    transport = RecordingTransport(handler)
+    collector = SpanCollector()
+    span = _make_span()
+    collector.add(span)
+    delays = []
+    exp = _make_exporter(transport, collector=collector, sleep_fn=delays.append)
+
+    exp.flush()
+
+    assert len(transport.requests) == 2
+    assert transport.requests[0].content == transport.requests[1].content
+    assert json.loads(transport.requests[0].content)["spans"][0]["id"] == span.id
+    assert delays == [0.5]
+
+
+def test_503_retries_then_recovers():
+    responses = [httpx.Response(503, text="busy"), httpx.Response(202)]
+    transport = RecordingTransport(lambda _: responses.pop(0))
+    delays = []
+    collector = SpanCollector()
+    collector.add(_make_span())
+    exp = _make_exporter(transport, collector=collector, sleep_fn=delays.append)
+
+    exp.flush()
+
+    assert len(transport.requests) == 2
+    assert delays == [0.5]
+
+
+@pytest.mark.parametrize("retry_after", ["2", "999", "invalid"])
+def test_429_retries_honoring_or_capping_retry_after(retry_after):
+    responses = [
+        httpx.Response(429, headers={"Retry-After": retry_after}),
+        httpx.Response(202),
+    ]
+    transport = RecordingTransport(lambda _: responses.pop(0))
+    delays = []
+    collector = SpanCollector()
+    collector.add(_make_span())
+    exp = _make_exporter(
+        transport,
+        collector=collector,
+        max_backoff=3,
+        sleep_fn=delays.append,
+    )
+
+    exp.flush()
+
+    assert len(transport.requests) == 2
+    assert delays == [{"2": 2.0, "999": 3.0, "invalid": 0.5}[retry_after]]
+
+
+@pytest.mark.parametrize("status_code", [400, 401, 403, 413, 422])
+def test_permanent_4xx_is_not_retried(status_code, capsys):
+    transport = RecordingTransport(
+        lambda _: httpx.Response(status_code, text="bad request")
+    )
+    collector = SpanCollector()
+    collector.add(_make_span())
+    exp = _make_exporter(transport, collector=collector)
+
+    exp.flush()
+
+    assert len(transport.requests) == 1
+    assert f"agentreplay: ingest returned {status_code}" in capsys.readouterr().err
+
+
+def test_retry_after_http_date_is_honored():
+    from datetime import timedelta
+    from email.utils import format_datetime
+
+    retry_at = datetime.now(timezone.utc) + timedelta(seconds=2)
+    responses = [
+        httpx.Response(429, headers={"Retry-After": format_datetime(retry_at, usegmt=True)}),
+        httpx.Response(202),
+    ]
+    transport = RecordingTransport(lambda _: responses.pop(0))
+    collector = SpanCollector()
+    collector.add(_make_span())
+    delays = []
+    exp = _make_exporter(transport, collector=collector, sleep_fn=delays.append)
+
+    exp.flush()
+
+    assert len(transport.requests) == 2
+    assert len(delays) == 1
+    assert 0 <= delays[0] <= 2
+
+
+def test_retry_exhaustion_is_bounded_and_does_not_raise(capsys):
+    transport = RecordingTransport(lambda _: httpx.Response(503, text="busy"))
+    collector = SpanCollector()
+    collector.add(_make_span())
+    delays = []
+    exp = _make_exporter(
+        transport,
+        collector=collector,
+        max_retries=2,
+        sleep_fn=delays.append,
+    )
+
+    exp.flush()
+
+    assert len(transport.requests) == 3
+    assert delays == [0.5, 1.0]
+    assert "agentreplay: ingest returned 503" in capsys.readouterr().err
 
 
 def test_background_thread_flushes_periodically():
