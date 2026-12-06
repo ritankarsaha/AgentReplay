@@ -29,15 +29,30 @@ def find_data_findings(spans: List[dict]) -> List[Dict[str, Any]]:
     for span in ordered(spans):
         if span["type"] != "decision":
             continue
-        for row in (span.get("output") or {}).get("considered", []):
+        out = span.get("output") or {}
+        source_doc = out.get("belief_source")  # doc id the decision relied on
+        for row in out.get("considered", []):
             if row.get("believed_depart") != row.get("listed_depart"):
+                if source_doc is None:
+                    linked_reads = []
+                    provenance = "unknown"
+                else:
+                    linked_reads = [
+                        r["id"]
+                        for r in reads
+                        if (r.get("output") or {}).get("doc_id") == source_doc
+                    ]
+                    provenance = "known"
+
                 findings.append(
                     {
                         "kind": "contradiction",
                         "fact": f"departure time of {row['flight']}",
                         "document_value": row["believed_depart"],
                         "live_value": row["listed_depart"],
-                        "span_ids": [span["id"]] + [r["id"] for r in reads],
+                        "source_doc_id": source_doc,
+                        "provenance": provenance,
+                        "span_ids": [span["id"]] + linked_reads,
                         "action": f"Reconcile the document with the live schedule for {row['flight']}.",
                     }
                 )
