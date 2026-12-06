@@ -254,6 +254,6 @@ to copy: two lines of AgentReplay in an otherwise ordinary agent.
 |---|---|
 | Nothing in the dashboard | `agentreplay doctor`; check the right project is selected in the header |
 | `API key was rejected` on stderr | Key mistyped or rotated — rotate again on the Projects page |
-| `429` in stderr | You hit a rate limit; batches are dropped, not retried (v1) |
+| `429` in stderr | You hit a rate limit; the SDK retries up to three times, honoring `Retry-After` up to 10 seconds per wait, then drops the batch if ingest is still unavailable |
 | Generated test is red with `ConfigurationError` | Fixed in this version: tests no longer need credentials, upgrade the SDK |
 | Streaming calls show no output | Known limitation: streaming is recorded as a placeholder |
