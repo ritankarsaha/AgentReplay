@@ -35,6 +35,17 @@ VALID_STATUSES = frozenset(_ALLOWED_TRANSITIONS.keys())
 VALID_PRIORITIES = frozenset({"P0", "P1", "P2"})
 
 
+class InvalidPriorityError(ValueError):
+    pass
+
+
+def validate_priority(priority: str) -> None:
+    if priority not in VALID_PRIORITIES:
+        raise InvalidPriorityError(
+            f"'{priority}' is not a valid priority (one of {sorted(VALID_PRIORITIES)})"
+        )
+
+
 class InvalidStatusTransition(Exception):
     """Raised by `apply_status_transition()` for a not-allowed status edge."""
 
@@ -74,9 +85,11 @@ async def create_case_from_run(
     `run` must already have its `.spans` loaded. Generates an assertion spec
     first if `run` doesn't already have one (raises `RunNotClassifiedError`/
     `AssertionSpecNotConfigured` uncaught). Raises `EntrypointFormatError`
-    first for a malformed `entrypoint`.
+    first for a malformed `entrypoint` and `InvalidPriorityError` for an
+    unknown `priority`.
     """
     validate_entrypoint_shape(entrypoint)
+    validate_priority(priority)
 
     diagnosis = run.diagnosis or {}
     assertion_spec = diagnosis.get("assertion_spec")
@@ -127,9 +140,10 @@ async def create_case_from_capture(
 
     `evidence_level="derived_summary"` distinguishes this from a run-backed
     case (`"native_structured"`). Raises `EntrypointFormatError` for a
-    malformed `entrypoint`.
+    malformed `entrypoint` and `InvalidPriorityError` for an unknown `priority`.
     """
     validate_entrypoint_shape(entrypoint)
+    validate_priority(priority)
 
     case = RegressionCase(
         id=str(uuid.uuid4()),
