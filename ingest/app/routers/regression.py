@@ -31,6 +31,7 @@ from ..schemas import (
     test_result_to_out,
 )
 from ..testgen import EntrypointFormatError
+from ..trust import recompute_project_trust
 
 router = APIRouter(tags=["regression"])
 
@@ -177,8 +178,9 @@ async def register_result(
     project: Project = Depends(get_current_project),
     db: AsyncSession = Depends(get_db),
 ) -> TestResultOut:
-    """Record one N-trial run's outcome for a case — history/audit only, the
-    verdict is already decided client-side by `agentreplay ci gate`.
+    """Record one N-trial run's outcome for a case — the verdict is already
+    decided client-side by `agentreplay ci gate`. When the case is `active`,
+    recomputes trust scores server-side for registered agents in the project.
     """
     case = await crud.get_regression_case(db, project_id=project.id, case_id=case_id)
     if case is None:
@@ -194,6 +196,8 @@ async def register_result(
         details=[t.model_dump() for t in body.details],
         execution_id=body.execution_id,
     )
+    if case.status == "active":
+        await recompute_project_trust(db, project_id=project.id, trigger_run_id=f"regression:{case.id}")
     return test_result_to_out(result)
 
 

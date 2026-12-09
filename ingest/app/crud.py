@@ -245,6 +245,41 @@ async def _open_incidents(
         await session.execute(stmt.on_conflict_do_nothing(index_elements=[table.c.id]))
 
 
+async def _agents_for_runs(
+    session: AsyncSession, *, project_id: str, run_ids: Set[str], halts: Dict[str, SpanIn]
+) -> Dict[str, str]:
+    """Registered `agent_id -> run_id` pairs for failed/halted runs, from their `policy` spans and halt alerts."""
+    if not run_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(SpanModel.run_id, SpanModel.output)
+            .where(SpanModel.run_id.in_(run_ids), SpanModel.type == "policy")
+            .order_by(SpanModel.started_at.asc())
+        )
+    ).all()
+    candidates: Dict[str, str] = {}
+    for run_id, output in rows:
+        details = output.get("details") if isinstance(output, dict) else None
+        agent_id = details.get("agent_id") if isinstance(details, dict) else None
+        if isinstance(agent_id, str) and agent_id:
+            candidates[agent_id] = run_id
+    for run_id, span in halts.items():
+        agent_id = span.input.get("agent_id") if isinstance(span.input, dict) else None
+        if isinstance(agent_id, str) and agent_id:
+            candidates[agent_id] = run_id
+    if not candidates:
+        return {}
+    known = set(
+        (
+            await session.execute(
+                select(Agent.id).where(Agent.project_id == project_id, Agent.id.in_(candidates))
+            )
+        ).scalars()
+    )
+    return {agent_id: run_id for agent_id, run_id in candidates.items() if agent_id in known}
+
+
 async def insert_spans(session: AsyncSession, spans: Sequence[SpanIn]) -> int:
     """Bulk-insert spans, skipping any whose `id` already exists (idempotent re-sends)."""
     if not spans:
@@ -280,18 +315,20 @@ async def ingest_batch(
     spans: Sequence[SpanIn],
     agent_version: Optional[str] = None,
     framework: Optional[str] = None,
-) -> Tuple[int, Set[str]]:
+) -> Tuple[int, Set[str], Dict[str, str]]:
     """Upsert the `runs` rows touched by this batch, then insert the spans.
 
-    Returns `(accepted_span_count, failed_run_ids)` — the second element is
-    every `run_id` with an `agentreplay.fail()` signal in *this* batch
-    (chunk 3.5), so the caller (`routers/spans.py`) knows which runs to
+    Returns `(accepted_span_count, failed_run_ids, trust_triggers)`. The second
+    element is every `run_id` with an `agentreplay.fail()` signal in *this*
+    batch (chunk 3.5), so the caller (`routers/spans.py`) knows which runs to
     enqueue for classification (chunk 3.6). Includes runs already
     `status="failure"` from an earlier batch, not just newly-failed ones —
     harmless to re-enqueue, since `classify_run_async` is idempotent.
+    `trust_triggers` maps each registered agent on a failed or halted run in
+    this batch to that `run_id`, for server-side trust recompute.
     """
     if not spans:
-        return 0, set()
+        return 0, set(), {}
 
     # Tenancy guard: `runs.id` is globally unique, so without this a project
     # could append spans to (and bump) another project's run by reusing its id.
@@ -330,7 +367,10 @@ async def ingest_batch(
 
     accepted = await insert_spans(session, spans)
     await _open_incidents(session, project_id=project_id, halts=halt_signals)
-    return accepted, set(failure_signals.keys())
+    trust_triggers = await _agents_for_runs(
+        session, project_id=project_id, run_ids=set(failure_signals) | set(halt_signals), halts=halt_signals
+    )
+    return accepted, set(failure_signals.keys()), trust_triggers
 
 
 async def list_runs(session: AsyncSession, *, project_id: str, limit: int = 50) -> List[Run]:

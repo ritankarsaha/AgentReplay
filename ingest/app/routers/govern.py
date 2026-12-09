@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -22,25 +23,13 @@ from ..models import (
     Incident,
     ModelRun,
     Project,
-    RegressionCase,
     Run,
     ScopeManifest,
-    SpanModel,
-    TestResult,
     TrustScore,
 )
+from ..trust import _aware, gather_trust_inputs
 
 router = APIRouter(tags=["govern"])
-
-RECENT_RUNS_WINDOW = 20
-MAX_POLICY_SPANS_SCANNED = 5000
-VIOLATION_KINDS = ("scope_violation", "spend_breach")
-
-
-def _aware(value: Optional[datetime]) -> Optional[datetime]:
-    if value is not None and value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value
 
 
 def _parse_ts(value: Optional[str]) -> Optional[datetime]:
@@ -592,62 +581,7 @@ async def trust_inputs(
 ) -> TrustInputsOut:
     """Raw measurements for the trust formula; the score itself is computed by `controlplane`."""
     agent = await _agent_or_404(db, project, agent_id)
-
-    policy_rows = (
-        await db.execute(
-            select(SpanModel.run_id, SpanModel.output)
-            .join(Run, Run.id == SpanModel.run_id)
-            .where(Run.project_id == project.id, SpanModel.type == "policy")
-            .order_by(SpanModel.started_at.desc())
-            .limit(MAX_POLICY_SPANS_SCANNED)
-        )
-    ).all()
-    run_ids: List[str] = []
-    for run_id, output in policy_rows:
-        details = output.get("details") if isinstance(output, dict) else None
-        if isinstance(details, dict) and details.get("agent_id") == agent.id and run_id not in run_ids:
-            run_ids.append(run_id)
-
-    failure_rate = 0.0
-    if run_ids:
-        recent = (
-            await db.execute(
-                select(Run.status).where(Run.id.in_(run_ids)).order_by(Run.started_at.desc()).limit(RECENT_RUNS_WINDOW)
-            )
-        ).scalars().all()
-        failure_rate = sum(1 for s in recent if s in ("failure", "halted")) / len(recent) if recent else 0.0
-
-    case_ids = (
-        await db.execute(
-            select(RegressionCase.id).where(RegressionCase.project_id == project.id, RegressionCase.status == "active")
-        )
-    ).scalars().all()
-    verdicts: List[bool] = []
-    for case_id in case_ids:
-        latest = (
-            await db.execute(
-                select(TestResult.pass_rate)
-                .where(TestResult.case_id == case_id)
-                .order_by(TestResult.created_at.desc())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-        if latest is not None:
-            verdicts.append(latest >= 1.0)
-    regression_rate = sum(verdicts) / len(verdicts) if verdicts else 1.0
-
-    violations = (
-        await db.execute(
-            select(Incident.created_at).where(Incident.agent_id == agent.id, Incident.kind.in_(VIOLATION_KINDS))
-        )
-    ).scalars().all()
-
-    return TrustInputsOut(
-        runs_count=len(run_ids),
-        recent_failure_rate=failure_rate,
-        regression_pass_rate=regression_rate,
-        violation_times=[_aware(v) for v in violations],
-    )
+    return TrustInputsOut(**asdict(await gather_trust_inputs(db, project_id=project.id, agent_id=agent.id)))
 
 
 def _token_out(row: AccessToken) -> TokenOut:
