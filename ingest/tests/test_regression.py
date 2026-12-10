@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
+
 import app.routers.regression as regression_router
+
 from app.regression import InvalidStatusTransition
 
 from .conftest import OTHER_API_KEY, TEST_PROJECT_ID, auth_headers
@@ -170,6 +173,45 @@ async def test_capture_production_malformed_entrypoint(client):
         headers=auth_headers(),
     )
     assert resp.status_code == 400
+
+
+@pytest.mark.parametrize("bad_priority", ["P3", "p1", "high", ""])
+async def test_register_case_rejects_invalid_priority(client, bad_priority):
+    resp = await client.post(
+        "/v1/regression-cases",
+        json={"run_id": "run-1", "entrypoint": "mod.path:fn", "priority": bad_priority},
+        headers=auth_headers(),
+    )
+    assert resp.status_code == 422
+
+
+@pytest.mark.parametrize("bad_priority", ["P3", "p0", "urgent", ""])
+async def test_capture_production_rejects_invalid_priority(client, bad_priority):
+    resp = await client.post(
+        "/v1/regression-cases/capture-production",
+        json={"entrypoint": "mod.path:fn", "priority": bad_priority},
+        headers=auth_headers(),
+    )
+    assert resp.status_code == 422
+
+
+@pytest.mark.parametrize("priority", ["P0", "P1", "P2"])
+async def test_case_creation_accepts_supported_priorities(client, monkeypatch, priority):
+    async def fake_capture(session, **kwargs):
+        return _fake_case(source_run_id=None, evidence_level="derived_summary", priority=kwargs["priority"])
+
+    monkeypatch.setattr(regression_router, "create_case_from_capture", fake_capture)
+    resp = await client.post(
+        "/v1/regression-cases/capture-production",
+        json={"entrypoint": "mod.path:fn", "priority": priority},
+        headers=auth_headers(),
+    )
+    assert resp.status_code == 201
+    assert resp.json()["priority"] == priority
+
+
+# --- GET /v1/regression-cases -------------------------------------------------
+    
 
 
 # --- GET /v1/regression-cases -------------------------------------------------
