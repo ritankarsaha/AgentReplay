@@ -24,6 +24,13 @@ FAILURE_SPAN_NAME = "agentreplay.fail"
 # Must match `controlplane/govern/monitor.py`.
 HALT_SPAN_TYPE = "alert"
 HALT_SPAN_NAME = "agentreplay.halt"
+
+# Must match `controlplane/govern/advisory.py` (issue #153). Advisory spans
+# share the `alert` type but deliberately use a different name: only
+# `(HALT_SPAN_TYPE, HALT_SPAN_NAME)` is a halt signal, so advisory evidence
+# never marks a run halted or opens an incident.
+ADVISORY_SPAN_NAME = "agentreplay.advisory"
+
 _INCIDENT_KINDS = {"scope_violation": "scope_violation", "spend_gate": "spend_breach"}
 
 
