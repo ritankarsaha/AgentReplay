@@ -65,6 +65,12 @@ end to end. Known limits: streaming responses are recorded as a placeholder
 (and compatible servers such as NIM), LiteLLM, LangChain/LangGraph tools, CrewAI
 tools, plus Claude Code sessions via hooks; see QUICKSTART for the exact coverage.
 
+**Supported platforms (SDK & CLI):** Linux, macOS, and Windows (Python 3.9+,
+tested in CI on `ubuntu-24.04`, `macos-latest`, and `windows-latest`). Local
+state and agent keys live under `~/.agentreplay` (`%USERPROFILE%\.agentreplay` on
+Windows, or `$AGENTREPLAY_HOME`); on Unix, generated key files use mode `0600`,
+while Windows relies on the user profile's default NTFS ACLs.
+
 ## Contributing
 
 Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the

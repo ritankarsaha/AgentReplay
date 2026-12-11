@@ -37,7 +37,7 @@ class LocalIngest:
     def __enter__(self) -> "LocalIngest":
         env = {
             **os.environ,
-            "AGENTREPLAY_INGEST_DATABASE_URL": f"sqlite+aiosqlite:///{self._db}",
+            "AGENTREPLAY_INGEST_DATABASE_URL": f"sqlite+aiosqlite:///{self._db.as_posix()}",
             "AGENTREPLAY_INGEST_ENVIRONMENT": "development",
             "AGENTREPLAY_INGEST_CLASSIFIER_BACKEND": "none",
             "AGENTREPLAY_INGEST_LLM_RATE_LIMIT_PER_HOUR": "1000",

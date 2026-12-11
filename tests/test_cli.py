@@ -455,3 +455,35 @@ def test_cli_ci_gate_rejects_nonpositive_trials(monkeypatch, capsys, bad_trials)
     assert exit_code == 1
     assert "positive integer" in capsys.readouterr().err
     assert called is False
+
+
+def test_cli_ci_gate_writes_utf8_report(monkeypatch, tmp_path):
+    from agentreplay.regression.ci import GateRunOutcome
+    from agentreplay.regression.gate import CaseVerdict, GateReport, Verdict
+
+    outcome = GateRunOutcome(
+        case_results=[],
+        report=GateReport(
+            case_verdicts=[
+                CaseVerdict(
+                    case_id="c1",
+                    title="Handles ₹ and → output",
+                    priority="P0",
+                    trials=1,
+                    passes=1,
+                    pass_rate=1.0,
+                    verdict=Verdict.PASS,
+                    reason="1/1 passed",
+                )
+            ],
+            overall=Verdict.PASS,
+        ),
+        report_errors=[],
+    )
+    monkeypatch.setattr(cli, "run_gate", lambda **kwargs: outcome)
+
+    out = tmp_path / "report.md"
+    exit_code = cli.main(["ci", "gate", "--api-key", "k", "--output", str(out)])
+    assert exit_code == 0
+    written = out.read_text(encoding="utf-8")
+    assert "✅" in written and "₹" in written

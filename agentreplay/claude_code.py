@@ -114,7 +114,7 @@ def _session_file(session_id: str) -> Path:
 
 def _load_state(session_id: str) -> Dict[str, Any]:
     try:
-        return json.loads(_session_file(session_id).read_text())
+        return json.loads(_session_file(session_id).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
@@ -125,7 +125,7 @@ def _save_state(session_id: str, state: Dict[str, Any]) -> None:
     if len(starts) > 200:
         state["starts"] = dict(list(starts.items())[-100:])
     try:
-        _session_file(session_id).write_text(json.dumps(state))
+        _session_file(session_id).write_text(json.dumps(state), encoding="utf-8")
     except OSError:
         pass
 
@@ -297,7 +297,7 @@ def _spool(spans: Iterable[Dict[str, Any]]) -> None:
     try:
         if path.exists() and path.stat().st_size > SPOOL_MAX_BYTES:
             return
-        with path.open("a") as fh:
+        with path.open("a", encoding="utf-8") as fh:
             for span in spans:
                 fh.write(json.dumps(span, default=str) + "\n")
     except OSError:
@@ -310,7 +310,7 @@ def _drain_spool() -> List[Dict[str, Any]]:
         return []
     spans: List[Dict[str, Any]] = []
     try:
-        for line in path.read_text().splitlines():
+        for line in path.read_text(encoding="utf-8").splitlines():
             try:
                 spans.append(json.loads(line))
             except ValueError:
@@ -376,7 +376,7 @@ def install_hooks(path: Path) -> List[str]:
     data: Dict[str, Any] = {}
     if path.exists():
         try:
-            data = json.loads(path.read_text() or "{}")
+            data = json.loads(path.read_text(encoding="utf-8") or "{}")
         except ValueError as exc:
             raise ValueError(f"{path} is not valid JSON ({exc}); fix or remove it, then re-run") from exc
         if not isinstance(data, dict):
@@ -393,14 +393,14 @@ def install_hooks(path: Path) -> List[str]:
         entries.append(entry)
         added.append(ev)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2) + "\n")
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     return added
 
 
 def uninstall_hooks(path: Path) -> List[str]:
     if not path.exists():
         return []
-    data = json.loads(path.read_text() or "{}")
+    data = json.loads(path.read_text(encoding="utf-8") or "{}")
     removed = []
     hooks = data.get("hooks", {})
     for ev in list(hooks):
@@ -413,7 +413,7 @@ def uninstall_hooks(path: Path) -> List[str]:
             del hooks[ev]
     if not hooks:
         data.pop("hooks", None)
-    path.write_text(json.dumps(data, indent=2) + "\n")
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     return removed
 
 
@@ -528,7 +528,7 @@ def transcript_to_spans(lines: Iterable[str], session_id: Optional[str] = None) 
 
 
 def import_transcript(path: Path, *, endpoint: str, api_key: str, client: Optional[httpx.Client] = None) -> Dict[str, Any]:
-    spans = transcript_to_spans(path.read_text().splitlines())
+    spans = transcript_to_spans(path.read_text(encoding="utf-8").splitlines())
     run_id = spans[0]["run_id"] if spans else None
     sent = 0
     for i in range(0, len(spans), 500):

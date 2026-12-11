@@ -16,7 +16,7 @@ SCORE_MODELS = ("muse-spark-1.1", "muse-spark-1.2", "muse-spark-1.3")
 @pytest.fixture(scope="module")
 def entries():
     assert PATH.exists(), "the demo cassette must be committed: it is the offline fallback for every model beat"
-    data = json.loads(PATH.read_text())
+    data = json.loads(PATH.read_text(encoding="utf-8"))
     assert data["version"] == 1
     return data["entries"]
 

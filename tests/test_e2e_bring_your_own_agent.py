@@ -73,7 +73,7 @@ def test_generated_regression_test_passes_good_agent_and_fails_regressed_one(tra
     def pytest_run(extra_pythonpath=None):
         import os
 
-        env = {**os.environ, "PYTHONPATH": ":".join(p for p in [str(extra_pythonpath or ""), str(REPO)] if p)}
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in [str(extra_pythonpath or ""), str(REPO)] if p)}
         env.pop("AGENTREPLAY_API_KEY", None)
         return subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(out)],
