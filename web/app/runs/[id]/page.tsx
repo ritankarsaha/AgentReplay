@@ -1,4 +1,4 @@
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, GitCompare } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
@@ -11,6 +11,7 @@ import { RunSpansSection } from "@/components/run-spans-section";
 import { getRun, getRunSpansPage } from "@/lib/api";
 import { getIncidents } from "@/lib/control-plane";
 import { requireProjectScope } from "@/lib/viewer";
+import { buildCompareHref } from "@/lib/run-compare";
 
 export default async function RunDetailPage({
   params,
@@ -31,13 +32,20 @@ export default async function RunDetailPage({
 
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 px-6 py-10">
-      <div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <Link
           href="/"
           className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
         >
           <ArrowLeft className="size-3.5" />
           Runs
+        </Link>
+        <Link
+          href={buildCompareHref({ left: run.id })}
+          className="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        >
+          <GitCompare className="size-3.5" />
+          Compare with…
         </Link>
       </div>
       <RunHeader run={run} />
