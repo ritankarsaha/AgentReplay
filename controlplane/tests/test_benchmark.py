@@ -70,3 +70,17 @@ def test_unconfigured_backend_is_skipped_and_rendered_as_such():
 def test_consistency_is_the_mean_modal_share():
     assert bm._consistency([["a", "a", "a"], ["a", "b", "b"]]) == round((1 + 2 / 3) / 2, 4)
     assert bm._consistency([]) is None
+def test_render_shows_successful_and_attempted_requests():
+    result = bm.run_benchmark(
+        ["meta"],
+        trials=1,
+        classifier_fns={"meta": perfect_classifier},
+        judge_fns={},
+        summarize=summarize,
+    )[0]
+
+    report = bm.render([result], trials=1)
+
+    assert "successful/attempted" in report
+    assert "conditional on success" in report
+    assert "8/8" in report
