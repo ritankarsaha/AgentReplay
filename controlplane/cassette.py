@@ -16,6 +16,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
+import tempfile
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -54,14 +56,63 @@ class Cassette:
     def _load(self) -> Dict[str, Dict[str, Any]]:
         if self.path is None or not self.path.exists():
             return {}
-        return json.loads(self.path.read_text()).get("entries", {})
+        try:
+            payload = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"invalid cassette {self.path}: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise ValueError(f"invalid cassette {self.path}: expected a JSON object")
+        version = payload.get("version")
+        if type(version) is not int or version != 1:
+            raise ValueError(f"invalid cassette {self.path}: unsupported version {version!r}")
+        entries = payload.get("entries")
+        if not isinstance(entries, dict):
+            raise ValueError(f"invalid cassette {self.path}: entries must be an object")
+        for slot, entry in entries.items():
+            if not isinstance(entry, dict):
+                raise ValueError(f"invalid cassette {self.path}: entry {slot!r} must be an object")
+            for field in ("request_hash", "response", "recorded_at"):
+                if field not in entry:
+                    raise ValueError(f"invalid cassette {self.path}: entry {slot!r} is missing {field!r}")
+            request_hash = entry["request_hash"]
+            if (
+                not isinstance(request_hash, str)
+                or len(request_hash) != 64
+                or any(char not in "0123456789abcdef" for char in request_hash)
+            ):
+                raise ValueError(f"invalid cassette {self.path}: entry {slot!r} has an invalid request_hash")
+            if not isinstance(entry["recorded_at"], str) or not entry["recorded_at"]:
+                raise ValueError(f"invalid cassette {self.path}: entry {slot!r} has an invalid recorded_at")
+        return entries
 
     def save(self) -> None:
         if self.path is None:
             raise ValueError("cassette has no path")
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"version": 1, "entries": dict(sorted(self.entries.items()))}
-        self.path.write_text(json.dumps(payload, indent=1, ensure_ascii=False) + "\n")
+        with self._lock:
+            payload = {"version": 1, "entries": dict(sorted(self.entries.items()))}
+        serialized = json.dumps(payload, indent=1, ensure_ascii=False) + "\n"
+        temporary_path: Optional[Path] = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=self.path.parent,
+                prefix=f".{self.path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary:
+                temporary_path = Path(temporary.name)
+                temporary.write(serialized)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+            os.replace(temporary_path, self.path)
+        finally:
+            if temporary_path is not None:
+                try:
+                    temporary_path.unlink()
+                except FileNotFoundError:
+                    pass
 
     def run(
         self,
