@@ -1,0 +1,98 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "AgentReplay Ingest Protocol",
+    "version": "1.0.0",
+    "description": "Language-neutral specification for the AgentReplay span ingest API (POST /v1/spans)."
+  },
+  "paths": {
+    "/v1/spans": {
+      "post": {
+        "summary": "Ingest a batch of recorded spans",
+        "operationId": "ingestSpans",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/SpanBatchIn" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Spans accepted",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/IngestResponse" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "schemas": {
+      "Span": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "run_id",
+          "type",
+          "name",
+          "input",
+          "started_at",
+          "duration_ms",
+          "fingerprint"
+        ],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "run_id": { "type": "string", "minLength": 1 },
+          "parent_id": { "type": ["string", "null"] },
+          "type": {
+            "type": "string",
+            "enum": ["llm", "tool", "node", "checkpoint"]
+          },
+          "name": { "type": "string", "minLength": 1 },
+          "input": { "type": "object" },
+          "output": {},
+          "error": { "type": ["object", "null"] },
+          "started_at": { "type": "string", "format": "date-time" },
+          "duration_ms": { "type": "number", "minimum": 0 },
+          "fingerprint": { "type": "string", "minLength": 1 }
+        }
+      },
+      "SpanBatchIn": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["spans"],
+        "properties": {
+          "project_id": { "type": ["string", "null"] },
+          "agent_version": { "type": ["string", "null"] },
+          "framework": { "type": ["string", "null"] },
+          "spans": {
+            "type": "array",
+            "maxItems": 5000,
+            "items": { "$ref": "#/components/schemas/Span" }
+          }
+        }
+      },
+      "IngestResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["accepted"],
+        "properties": {
+          "accepted": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  }
+}

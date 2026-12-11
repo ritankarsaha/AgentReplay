@@ -1,0 +1,42 @@
+[
+  {
+    "description": "Missing spans array",
+    "payload": {
+      "agent_version": "1.0.0"
+    }
+  },
+  {
+    "description": "Invalid span type",
+    "payload": {
+      "spans": [
+        {
+          "id": "span-1",
+          "run_id": "run-1",
+          "type": "unknown",
+          "name": "test",
+          "input": {},
+          "started_at": "2026-12-11T17:00:00.000Z",
+          "duration_ms": 1.0,
+          "fingerprint": "abc"
+        }
+      ]
+    }
+  },
+  {
+    "description": "Negative duration_ms",
+    "payload": {
+      "spans": [
+        {
+          "id": "span-1",
+          "run_id": "run-1",
+          "type": "llm",
+          "name": "test",
+          "input": {},
+          "started_at": "2026-12-11T17:00:00.000Z",
+          "duration_ms": -5,
+          "fingerprint": "abc"
+        }
+      ]
+    }
+  }
+]
