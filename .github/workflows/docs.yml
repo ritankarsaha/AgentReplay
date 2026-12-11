@@ -1,0 +1,104 @@
+name: Docs
+
+# Builds the documentation site with warnings as errors, executes every code sample, and
+# link-checks the result. Pushes to main publish the "dev" docs and release tags publish a
+# versioned copy (mike -> the gh-pages branch). Pull requests, including from forks, only build:
+# they get a read-only token and never deploy.
+on:
+  push:
+    branches: [main]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build, run samples, check links
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            ingest/pyproject.toml
+            docs/requirements.txt
+      # The SDK and the ingest API are installed because the CLI, SDK and HTTP API references are
+      # generated from them; the framework packages are needed to run the framework samples.
+      - run: pip install -e ".[dev]" "./ingest[dev]" crewai litellm openai-agents -r docs/requirements.txt
+      - name: Run every code sample (offline)
+        run: python docs/scripts/check_samples.py
+      - name: Build the site (warnings are errors, so broken internal links fail)
+        run: mkdocs build --strict
+      - name: Check links
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: >-
+            --no-progress
+            --max-retries 3
+            --retry-wait-time 5
+            --accept 200,201,204,206,429
+            --exclude '^https?://(localhost|127\.0\.0\.1)'
+            --exclude '^https?://([a-z0-9-]+\.)?example\.com'
+            --exclude '^https://ritankarsaha\.github\.io/AgentReplay'
+            --exclude '^https://agentreplay-ingest\.fly\.dev'
+            --exclude '^https://github\.com/.*/(edit|issues/new)'
+            --exclude-path 'site/404.html'
+            'site/**/*.html'
+          fail: true
+
+  deploy:
+    name: Publish to GitHub Pages
+    needs: build
+    if: github.event_name == 'push' && github.repository == 'ritankarsaha/AgentReplay'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Only job that can write to the repo. Serialised so two publishes never race on gh-pages.
+    permissions:
+      contents: write
+    concurrency:
+      group: docs-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # mike needs the gh-pages branch history
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            ingest/pyproject.toml
+            docs/requirements.txt
+      - run: pip install -e . "./ingest[dev]" -r docs/requirements.txt
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      - name: Publish dev docs (push to main)
+        if: github.ref == 'refs/heads/main'
+        run: |
+          mike deploy --push dev
+          # Until the first release exists, send the site root to the dev docs.
+          mike list latest >/dev/null 2>&1 || mike set-default --push dev
+      - name: Publish versioned docs (release tag vX.Y.Z)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          VERSION="$(echo "${GITHUB_REF_NAME#v}" | cut -d. -f1,2)"
+          mike deploy --push --update-aliases "$VERSION" latest
+          mike set-default --push latest
