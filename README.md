@@ -43,7 +43,9 @@ agentreplay.shutdown()      # flush before exit (also runs automatically at exit
 ```
 
 Your runs appear in the dashboard. See **[QUICKSTART.md](QUICKSTART.md)** for
-tools, failures, redaction, replay, test generation and CI.
+tools, failures, redaction, replay, test generation and CI, or browse the full
+**[documentation site](https://ritankarsaha.github.io/AgentReplay/)** (concepts,
+framework guides, CLI / SDK / HTTP API reference, self-hosting, security).
 
 ## Repository layout and licensing
 

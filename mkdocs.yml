@@ -1,0 +1,95 @@
+site_name: AgentReplay
+site_description: The flight recorder for AI agents. Record failures, replay them deterministically, turn them into regression tests that gate CI.
+site_url: https://ritankarsaha.github.io/AgentReplay/
+repo_url: https://github.com/ritankarsaha/AgentReplay
+repo_name: ritankarsaha/AgentReplay
+edit_uri: edit/main/docs/
+docs_dir: docs
+site_dir: site
+strict: true
+
+# Build inputs, not pages: samples are embedded with snippets and run by CI.
+exclude_docs: |
+  requirements.txt
+  samples/
+  scripts/
+
+theme:
+  name: material
+  font: false  # system fonts: no requests to Google Fonts
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - content.code.copy
+    - content.action.edit
+    - search.suggest
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle: { icon: material/weather-night, name: Switch to dark mode }
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle: { icon: material/weather-sunny, name: Switch to light mode }
+
+extra:
+  version:
+    provider: mike
+    default: latest
+
+plugins:
+  - search
+  # Generates reference/cli.md (from the argparse parser) and
+  # reference/http-api.md (from the ingest FastAPI OpenAPI schema) at build time.
+  - gen-files:
+      scripts:
+        - docs/scripts/gen_reference.py
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [.]
+          options:
+            show_root_heading: true
+            show_source: false
+            heading_level: 3
+            docstring_style: google
+            members_order: source
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+  # Python samples live in docs/samples/ and are pulled into pages with
+  # --8<-- "samples/<file>.py"; CI executes every one of them.
+  - pymdownx.snippets:
+      base_path: [docs, "."]
+      check_paths: true
+
+nav:
+  - Home: index.md
+  - Concepts: concepts.md
+  - Quickstart: quickstart.md
+  - Framework guides:
+      - guides/index.md
+      - Anthropic and OpenAI: guides/anthropic-openai.md
+      - LangChain and LangGraph: guides/langchain-langgraph.md
+      - CrewAI: guides/crewai.md
+      - LiteLLM and OpenAI Agents SDK: guides/litellm-openai-agents.md
+      - Claude Code: guides/claude-code.md
+  - Reference:
+      - CLI: reference/cli.md
+      - SDK API: reference/sdk.md
+      - HTTP API: reference/http-api.md
+  - Operations:
+      - Self-hosting: self-hosting.md
+      - Operator checklist: self-hosting-and-launch.md
+      - Security and redaction: security.md
+  - FAQ: faq.md
+  - Contributing to the docs: contributing-docs.md
