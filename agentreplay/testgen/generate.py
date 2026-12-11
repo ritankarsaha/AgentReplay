@@ -1,14 +1,20 @@
 
 from __future__ import annotations
 
+import ast
+import os
+import shutil
+import stat
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Union
 
 from ..replay.loader import fetch_run, load_run_from_file
 from ..replay.runner import resolve_entrypoint
-from .fixture import FixtureData, build_fixture_data, write_fixture_module
-from .test_template import render_test_module, slugify_run_id, write_test_module
+from ._fileio import warn_if_overwriting_different_content
+from .fixture import FixtureData, build_fixture_data, render_fixture_module
+from .test_template import render_test_module, slugify_run_id
 
 
 @dataclass
@@ -22,6 +28,56 @@ class GeneratedTest:
     assertion_spec: Optional[dict]
 
 
+def _write_generated_modules(
+    output_dir: Path, modules: tuple[tuple[str, str], ...]
+) -> tuple[Path, ...]:
+    paths = tuple(output_dir / filename for filename, _ in modules)
+    for path, (_, source) in zip(paths, modules):
+        ast.parse(source, filename=str(path))
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for path, (_, source) in zip(paths, modules):
+        warn_if_overwriting_different_content(path, source)
+
+    with tempfile.TemporaryDirectory(prefix=".agentreplay-", dir=output_dir) as temp_dir:
+        staging_dir = Path(temp_dir)
+        staged_paths = tuple(
+            staging_dir / f"generated_{index}.py" for index in range(len(paths))
+        )
+        backups = {}
+        for index, (staged_path, path, (_, source)) in enumerate(
+            zip(staged_paths, paths, modules)
+        ):
+            staged_path.write_text(source)
+            if path.exists():
+                backup_path = staging_dir / f"original_{index}.py"
+                shutil.copy2(path, backup_path)
+                backups[path] = backup_path
+                os.chmod(staged_path, stat.S_IMODE(path.stat().st_mode))
+
+        attempted = []
+        try:
+            for staged_path, path in zip(staged_paths, paths):
+                attempted.append(path)
+                os.replace(staged_path, path)
+        except BaseException as write_error:
+            try:
+                for path in reversed(attempted):
+                    backup_path = backups.get(path)
+                    if backup_path is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        os.replace(backup_path, path)
+            except BaseException as restore_error:
+                raise OSError(
+                    f"Failed to restore generated files after write error "
+                    f"({write_error}): {restore_error}"
+                ) from restore_error
+            raise
+
+    return paths
+
+
 def _write_generated_test(
     run_id: str, data: dict, entrypoint: str, output_dir: Union[str, Path]
 ) -> GeneratedTest:
@@ -29,16 +85,21 @@ def _write_generated_test(
     slug = slugify_run_id(run_id)
 
     fixture = build_fixture_data(run_id, data.get("spans", []))
-    fixture_path = write_fixture_module(fixture, output_dir / f"fixture_{slug}.py")
-
     assertion_spec = (data.get("diagnosis") or {}).get("assertion_spec")
+    fixture_source = render_fixture_module(fixture)
     test_source = render_test_module(
         fixture_module=f"fixture_{slug}",
         entrypoint=entrypoint,
         run_id=run_id,
         assertion_spec=assertion_spec,
     )
-    test_path = write_test_module(test_source, output_dir / f"test_{slug}.py")
+    fixture_path, test_path = _write_generated_modules(
+        Path(output_dir),
+        (
+            (f"fixture_{slug}.py", fixture_source),
+            (f"test_{slug}.py", test_source),
+        ),
+    )
 
     return GeneratedTest(
         run_id=run_id,

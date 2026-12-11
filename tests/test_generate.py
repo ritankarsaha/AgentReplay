@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -116,6 +117,78 @@ def test_generate_test_rejects_bad_entrypoint_before_writing_anything(monkeypatc
         generate_test("run-x", "no-colon-here", tmp_path, endpoint="http://x", api_key="k")
 
     assert list(tmp_path.iterdir()) == []
+
+
+def test_generate_test_render_failure_preserves_existing_output_pair(monkeypatch, tmp_path):
+    trace_file = tmp_path / "trace.json"
+    trace_file.write_text(json.dumps({"id": "run-1", "spans": []}))
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    fixture_path = output_dir / "fixture_run_1.py"
+    test_path = output_dir / "test_run_1.py"
+    fixture_path.write_text("old fixture")
+    test_path.write_text("old test")
+
+    def fail_render(**kwargs):
+        raise RuntimeError("test rendering failed")
+
+    monkeypatch.setattr("agentreplay.testgen.generate.render_test_module", fail_render)
+
+    with pytest.raises(RuntimeError, match="test rendering failed"):
+        generate_test_from_file(
+            trace_file, "_testgen_entrypoint_fixture:zero_arg_main", output_dir
+        )
+
+    assert fixture_path.read_text() == "old fixture"
+    assert test_path.read_text() == "old test"
+
+
+def test_generate_test_invalid_render_does_not_create_output_dir(monkeypatch, tmp_path):
+    trace_file = tmp_path / "trace.json"
+    trace_file.write_text(json.dumps({"id": "run-1", "spans": []}))
+    output_dir = tmp_path / "out"
+    monkeypatch.setattr(
+        "agentreplay.testgen.generate.render_test_module",
+        lambda **kwargs: "def broken(:",
+    )
+
+    with pytest.raises(SyntaxError):
+        generate_test_from_file(
+            trace_file, "_testgen_entrypoint_fixture:zero_arg_main", output_dir
+        )
+
+    assert not output_dir.exists()
+
+
+def test_generate_test_restores_existing_pair_when_replacement_fails(monkeypatch, tmp_path):
+    trace_file = tmp_path / "trace.json"
+    trace_file.write_text(json.dumps({"id": "run-1", "spans": []}))
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    fixture_path = output_dir / "fixture_run_1.py"
+    test_path = output_dir / "test_run_1.py"
+    fixture_path.write_text("old fixture")
+    test_path.write_text("old test")
+
+    original_replace = os.replace
+    fail_test_replacement = True
+
+    def replace_with_failure(source, destination):
+        nonlocal fail_test_replacement
+        if Path(destination) == test_path and fail_test_replacement:
+            fail_test_replacement = False
+            raise OSError("simulated replacement failure")
+        return original_replace(source, destination)
+
+    monkeypatch.setattr("agentreplay.testgen.generate.os.replace", replace_with_failure)
+
+    with pytest.raises(OSError, match="simulated replacement failure"):
+        generate_test_from_file(
+            trace_file, "_testgen_entrypoint_fixture:zero_arg_main", output_dir
+        )
+
+    assert fixture_path.read_text() == "old fixture"
+    assert test_path.read_text() == "old test"
 
 
 def test_generate_test_propagates_trace_fetch_error(monkeypatch, tmp_path):
