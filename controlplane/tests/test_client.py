@@ -123,3 +123,43 @@ def test_http_token_store_roundtrip_through_broker():
     with pytest.raises(Exception, match="token_revoked"):
         broker.authorize(issued.token, "airline", "search")
     assert broker.revoke("atk_missing") is False
+
+
+def test_close_closes_internally_created_client_and_is_idempotent():
+    client = ControlPlaneClient("key", endpoint="http://ingest.test")
+    assert not client._http.is_closed
+
+    client.close()
+    assert client._http.is_closed
+
+    client.close()
+    assert client._http.is_closed
+
+
+def test_context_manager_closes_internally_created_client_on_exit_and_error():
+    with ControlPlaneClient("key", endpoint="http://ingest.test") as client:
+        assert not client._http.is_closed
+    assert client._http.is_closed
+
+    with pytest.raises(RuntimeError, match="boom"):
+        with ControlPlaneClient("key", endpoint="http://ingest.test") as errored_client:
+            assert not errored_client._http.is_closed
+            raise RuntimeError("boom")
+    assert errored_client._http.is_closed
+
+
+def test_close_and_context_manager_preserve_injected_http_client():
+    http = httpx.Client(
+        base_url="http://ingest.test",
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=[])),
+    )
+    try:
+        with ControlPlaneClient("key", http=http) as client:
+            assert client.list_model_runs() == []
+        assert not http.is_closed
+
+        client.close()
+        assert not http.is_closed
+        assert http.get("/v1/model-runs").status_code == 200
+    finally:
+        http.close()
