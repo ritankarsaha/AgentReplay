@@ -36,11 +36,23 @@ class ControlPlaneClient:
         timeout: float = 10.0,
         http: Optional[httpx.Client] = None,
     ) -> None:
+        self._owns_http = http is None
         self._http = http or httpx.Client(
             base_url=endpoint.rstrip("/"),
             headers={"Authorization": f"Bearer {api_key}"},
             timeout=timeout,
         )
+
+    def close(self) -> None:
+        """Close the underlying HTTP client only if this instance created it."""
+        if self._owns_http:
+            self._http.close()
+
+    def __enter__(self) -> ControlPlaneClient:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
 
     def _request(
         self, method: str, path: str, *, ok_404: bool = False, timeout: Optional[float] = None, **kwargs: Any
