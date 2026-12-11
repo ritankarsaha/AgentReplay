@@ -51,7 +51,13 @@ def fetch_run(run_id: str, *, endpoint: str, api_key: str, timeout: float = 30.0
             run_id, f"ingest API returned {response.status_code}: {response.text[:200]}"
         )
 
-    return response.json()
+    try:
+        return response.json()
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise TraceFetchError(
+            run_id,
+            f"ingest API returned invalid JSON for run '{run_id}': {exc}",
+        ) from exc
 
 
 def load_run_from_file(path: Union[str, "Path"]) -> dict:

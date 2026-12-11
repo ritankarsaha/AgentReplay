@@ -351,6 +351,10 @@ def run_assertion_spec(
     `test_template.py`'s rendered tests and the N-trial regression runner so
     both judge a spec identically.
     """
+    from ..regression.outcome import is_infrastructure_error
+
+    if exception is not None and is_infrastructure_error(exception):
+        raise exception
     if not spec:
         return
     if bool(spec.get("no_exception", True)):
