@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 
 import app.routers.regression as regression_router
@@ -241,6 +242,35 @@ async def test_update_case_status_proposed_to_active(client, monkeypatch):
     )
     assert resp.status_code == 200
     assert resp.json()["status"] == "active"
+
+
+
+async def test_update_case_status_only_one_competing_transition_wins(client, monkeypatch):
+    case_id = await _register_real_case(client, monkeypatch)
+
+    activated, rejected = await asyncio.gather(
+        client.patch(
+            f"/v1/regression-cases/{case_id}",
+            json={"status": "active"},
+            headers=auth_headers(),
+        ),
+        client.patch(
+            f"/v1/regression-cases/{case_id}",
+            json={"status": "rejected"},
+            headers=auth_headers(),
+        ),
+    )
+
+    assert sorted([activated.status_code, rejected.status_code]) == [200, 409]
+    winner = activated if activated.status_code == 200 else rejected
+    assert winner.json()["status"] in {"active", "rejected"}
+
+    final_case = await client.get(
+        f"/v1/regression-cases/{case_id}",
+        headers=auth_headers(),
+    )
+    assert final_case.status_code == 200
+    assert final_case.json()["status"] == winner.json()["status"]
 
 
 async def test_update_case_status_rejects_invalid_transition(client, monkeypatch):
