@@ -174,7 +174,9 @@ def _finish(ctx: dict, output: Optional[Any], error: Optional[dict]) -> None:
         fingerprint = compute_fingerprint({"tool": ctx["name"], "input": ctx["input"]})
 
         recorded_input = ctx["input"]
-        recorded_output = output
+        # Serialize inside the best-effort block so a non-serializable result
+        # logs a warning and drops the span instead of failing a successful tool.
+        recorded_output = to_typed_json(output) if error is None else None
         config = _state.get_config()
         if config.redact is not None:
             if recorded_input is not None:
@@ -250,7 +252,7 @@ def tool(func: Optional[F] = None, *, name: Optional[str] = None) -> Any:
                 except Exception as exc:
                     _finish(ctx, output=None, error=build_error_payload(exc))
                     raise
-                _finish(ctx, output=to_typed_json(result), error=None)
+                _finish(ctx, output=result, error=None)
                 return result
 
             return async_wrapper  # type: ignore[return-value]
@@ -275,7 +277,7 @@ def tool(func: Optional[F] = None, *, name: Optional[str] = None) -> Any:
             except Exception as exc:
                 _finish(ctx, output=None, error=build_error_payload(exc))
                 raise
-            _finish(ctx, output=to_typed_json(result), error=None)
+            _finish(ctx, output=result, error=None)
             return result
 
         return sync_wrapper  # type: ignore[return-value]

@@ -180,3 +180,50 @@ def test_tuple_return_value_recorded_as_typed_tag():
     # Recorded span data is the typed-tagged JSON shape, not a plain list --
     # this is the wire format that lets replay reconstruct the tuple.
     assert span.output == {"__agentreplay_type__": "tuple", "value": [1, 2]}
+
+
+class _Unstringifiable:
+    def __str__(self) -> str:
+        raise RuntimeError("cannot stringify")
+
+
+def test_sync_tool_returns_original_result_when_serialization_fails(capsys):
+    expected = _Unstringifiable()
+
+    @agentreplay.tool
+    def produce():
+        return expected
+
+    agentreplay.init(api_key="key", project_id="proj")
+    _state.push_parent_span_id("outer-span")
+    try:
+        result = produce()
+        assert result is expected
+        assert _state.peek_parent_span_id() == "outer-span"
+    finally:
+        _state.pop_parent_span_id("outer-span")
+
+    assert _state.peek_parent_span_id() is None
+    assert agentreplay.get_recorded_spans() == []
+    assert "agentreplay: failed to record tool span" in capsys.readouterr().err
+
+
+async def test_async_tool_returns_original_result_when_serialization_fails(capsys):
+    expected = _Unstringifiable()
+
+    @agentreplay.tool
+    async def produce_async():
+        return expected
+
+    agentreplay.init(api_key="key", project_id="proj")
+    _state.push_parent_span_id("outer-span")
+    try:
+        result = await produce_async()
+        assert result is expected
+        assert _state.peek_parent_span_id() == "outer-span"
+    finally:
+        _state.pop_parent_span_id("outer-span")
+
+    assert _state.peek_parent_span_id() is None
+    assert agentreplay.get_recorded_spans() == []
+    assert "agentreplay: failed to record tool span" in capsys.readouterr().err
