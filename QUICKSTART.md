@@ -226,6 +226,9 @@ against it, violations are denied, recorded, halt the run and lower the agent's 
 pip install 'agentreplay[controlplane]'
 agentreplay agent init support-bot --tools lookup_order,issue_refund --max-calls 20 --max-spend 5000
 ```
+**What the controlplane extra provides:** The `controlplane` extra installs the `cryptography` dependency required for client-side governance. The installed AgentReplay wheel includes `controlplane.onboard`, `controlplane.client`, and `controlplane.govern`, which can be imported after installation.
+
+Control-plane scripts, tests, the demo world, and other repository-only components are not included in the installed wheel. Clone the AgentReplay repository to use those components.
 
 ```python
 import agentreplay
