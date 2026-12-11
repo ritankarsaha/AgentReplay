@@ -215,7 +215,11 @@ curl -X PATCH "$AGENTREPLAY_ENDPOINT/v1/regression-cases/<case_id>" \
 `https://agentreplay-ingest.fly.dev`.) Then add the Action — see
 [.github/actions/agentreplay-gate/README.md](.github/actions/agentreplay-gate/README.md).
 Each PR re-runs every active case 3 times against live LLM calls with tools
-mocked; P0 cases must pass 3/3, P1 2/3.
+mocked; P0 cases must pass 3/3, P1 2/3. To detect latent regressions across
+models, pass `--models m1,m2,...` (or `models:` in the Action): cases that pass
+on the current model and fail on another are flagged as `fragile` (non-blocking
+by default), with optional `--max-calls`, `--max-budget`, and `--cache-dir`
+cost guards.
 
 ## 7. Govern what your agent may do (optional)
 
