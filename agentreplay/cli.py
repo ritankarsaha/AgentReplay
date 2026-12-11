@@ -57,7 +57,7 @@ from typing import Optional, Sequence
 
 from .config import DEFAULT_ENDPOINT
 from .redaction import scan_trace
-from .regression.ci import run_gate, render_markdown_report
+from .regression.ci import run_gate, render_markdown_report, validate_cost_guard
 from .regression.gate import Verdict
 from .regression.runner import validate_trials
 from .replay.exceptions import ReplayDivergence, ReplayedError, TraceFetchError
@@ -303,6 +303,38 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Path to also write the Markdown report to (e.g. for a PR-comment step)",
     )
+    gate_parser.add_argument(
+        "--models",
+        default=None,
+        help="Comma-separated models for ensemble fragility evaluation (first is the current model unless --current-model is set)",
+    )
+    gate_parser.add_argument(
+        "--current-model",
+        default=None,
+        help="Primary/current model name when evaluating an ensemble",
+    )
+    gate_parser.add_argument(
+        "--max-calls",
+        type=int,
+        default=None,
+        help="Maximum live trial/LLM calls per gate run",
+    )
+    gate_parser.add_argument(
+        "--max-budget",
+        type=float,
+        default=None,
+        help="Maximum USD spend per gate run",
+    )
+    gate_parser.add_argument(
+        "--cache-dir",
+        default=None,
+        help="Directory to cache unchanged ensemble case results",
+    )
+    gate_parser.add_argument(
+        "--fail-on-fragile",
+        action="store_true",
+        help="Exit non-zero if any case is fragile (non-blocking by default)",
+    )
 
     return parser
 
@@ -465,6 +497,7 @@ def _cmd_generate_test(args: argparse.Namespace) -> int:
 def _cmd_ci_gate(args: argparse.Namespace) -> int:
     try:
         validate_trials(args.trials)
+        validate_cost_guard(args.max_calls, args.max_budget)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -479,14 +512,28 @@ def _cmd_ci_gate(args: argparse.Namespace) -> int:
         return 1
     agent_version = args.agent_version or os.environ.get("GITHUB_SHA")
 
+    gate_kwargs = {
+        "endpoint": endpoint,
+        "api_key": api_key,
+        "trials": args.trials,
+        "agent_version": agent_version,
+    }
+    if args.models:
+        gate_kwargs["models"] = args.models
+    if args.current_model:
+        gate_kwargs["current_model"] = args.current_model
+    if args.max_calls is not None:
+        gate_kwargs["max_calls"] = args.max_calls
+    if args.max_budget is not None:
+        gate_kwargs["max_budget_usd"] = args.max_budget
+    if args.cache_dir:
+        gate_kwargs["cache_dir"] = args.cache_dir
+    if args.fail_on_fragile:
+        gate_kwargs["fail_on_fragile"] = True
+
     print(f"agentreplay: fetching active regression cases from {endpoint} ...")
     try:
-        outcome = run_gate(
-            endpoint=endpoint,
-            api_key=api_key,
-            trials=args.trials,
-            agent_version=agent_version,
-        )
+        outcome = run_gate(**gate_kwargs)
     except TraceFetchError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -501,7 +548,7 @@ def _cmd_ci_gate(args: argparse.Namespace) -> int:
     for err in outcome.report_errors:
         print(f"warning: could not report a result back to the ingest API: {err}", file=sys.stderr)
 
-    return 1 if outcome.report.overall is Verdict.FAIL else 0
+    return 1 if outcome.report.blocking else 0
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
