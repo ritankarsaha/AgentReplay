@@ -250,6 +250,10 @@ def tool(func: Optional[F] = None, *, name: Optional[str] = None) -> Any:
                 except Exception as exc:
                     _finish(ctx, output=None, error=build_error_payload(exc))
                     raise
+                finally:
+                    # Ensure BaseException (e.g. asyncio.CancelledError) clears the active
+                    # parent span id even though only Exception subclasses are recorded.
+                    _state.pop_parent_span_id(ctx["span_id"])
                 _finish(ctx, output=to_typed_json(result), error=None)
                 return result
 
@@ -275,6 +279,8 @@ def tool(func: Optional[F] = None, *, name: Optional[str] = None) -> Any:
             except Exception as exc:
                 _finish(ctx, output=None, error=build_error_payload(exc))
                 raise
+            finally:
+                _state.pop_parent_span_id(ctx["span_id"])
             _finish(ctx, output=to_typed_json(result), error=None)
             return result
 
