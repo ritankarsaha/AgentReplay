@@ -46,6 +46,8 @@ test("simulated and sandboxed elements are always labeled", () => {
   assert.ok(labels(span("negotiation", { status: "counter" })).includes("simulated seller"));
   assert.ok(labels(span("screenshot", {})).includes("sandbox airline"));
   assert.ok(labels(span("tool", { simulated: true }, "book_flight")).includes("sandbox airline"));
+  assert.ok(labels(span("policy", { decision: "allow", details: { simulated: true } }, "broker.airline.search")).includes("sandbox connector"));
+  assert.ok(!labels(span("policy", { decision: "allow", details: { simulated: false } }, "broker.stripe.charge")).includes("sandbox connector"));
 });
 
 test("plain spans and non-object outputs produce no badges", () => {
