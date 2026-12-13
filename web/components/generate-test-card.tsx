@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { FlaskConical, Loader2, ScanSearch } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -12,6 +12,8 @@ import type { GenerateTestResult } from "@/lib/api";
 type Status = "idle" | "loading" | "error" | "success";
 
 export function GenerateTestCard({ runId }: { runId: string }) {
+  const inputId = useId();
+
   const [entrypoint, setEntrypoint] = useState("");
   const [status, setStatus] = useState<Status>("idle");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -63,8 +65,13 @@ export function GenerateTestCard({ runId }: { runId: string }) {
         </p>
 
         <div className="flex flex-col gap-1">
+          <label htmlFor={inputId} className="text-sm font-medium">
+            Agent entrypoint
+          </label>
+
           <div className="flex flex-wrap items-center gap-2">
             <input
+              id={inputId}
               type="text"
               value={entrypoint}
               onChange={(event) => setEntrypoint(event.target.value)}
@@ -72,10 +79,15 @@ export function GenerateTestCard({ runId }: { runId: string }) {
                 if (event.key === "Enter") handleGenerate();
               }}
               placeholder="examples.langgraph_demo:main"
+              aria-describedby={`${inputId}-help`}
               disabled={status === "loading"}
               className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 sm:min-w-64"
             />
-            <Button onClick={handleGenerate} disabled={status === "loading" || !entrypoint.trim()}>
+            <Button
+              onClick={handleGenerate}
+              disabled={status === "loading" || !entrypoint.trim()}
+              aria-label={status === "loading" ? "Generating test" : "Generate test"}
+            >
               {status === "loading" ? (
                 <Loader2 data-icon="inline-start" className="animate-spin" />
               ) : (
@@ -84,7 +96,8 @@ export function GenerateTestCard({ runId }: { runId: string }) {
               Generate Test
             </Button>
           </div>
-          <span className="text-xs text-muted-foreground">
+
+          <span id={`${inputId}-help`} className="text-xs text-muted-foreground">
             The Python import path to the function that ran this agent, as{" "}
             <code className="font-mono">module.path:function_name</code> — e.g.{" "}
             <code className="font-mono">examples.langgraph_demo:main</code>. Must be importable
@@ -92,14 +105,27 @@ export function GenerateTestCard({ runId }: { runId: string }) {
           </span>
         </div>
 
+        {status === "loading" && (
+          <p role="status" aria-live="polite" className="text-sm text-muted-foreground">
+            Generating test, please wait...
+          </p>
+        )}
+
         {status === "error" && errorMessage && (
-          <div className="rounded-sm border border-status-failure/40 bg-status-failure/10 px-2.5 py-1.5 font-mono text-xs text-status-failure">
+          <div
+            role="alert"
+            className="rounded-sm border border-status-failure/40 bg-status-failure/10 px-2.5 py-1.5 font-mono text-xs text-status-failure"
+          >
             {errorMessage}
           </div>
         )}
 
         {status === "success" && result && (
           <div className="flex flex-col gap-2">
+            <p role="status" aria-live="polite" className="text-sm text-muted-foreground">
+              Test generated successfully.
+            </p>
+
             {spec && (
               <div className="flex flex-col gap-1.5 rounded-md border border-border bg-muted/30 px-3 py-2">
                 <div className="flex flex-wrap items-center gap-1.5">
