@@ -1,9 +1,13 @@
 import { AlertTriangle } from "lucide-react";
 
 import { auth, devLoginEnabled, signIn } from "@/auth";
+
 import { Button } from "@/components/ui/button";
+
 import { GoogleSignInButton } from "@/components/google-signin-button";
+
 import { Logo, Wordmark } from "@/components/logo";
+
 import { redirect } from "next/navigation";
 
 export default async function SignInPage({
@@ -12,6 +16,7 @@ export default async function SignInPage({
   searchParams: Promise<{ error?: string; callbackUrl?: string }>;
 }) {
   const session = await auth();
+
   const { error, callbackUrl } = await searchParams;
 
   if (session) {
@@ -35,6 +40,7 @@ export default async function SignInPage({
           <div className="flex items-center gap-2.5">
             <Logo className="size-9" />
           </div>
+
           <div>
             <Wordmark className="text-lg" />
             <p className="mt-1.5 font-mono text-xs text-muted-foreground">
@@ -47,6 +53,7 @@ export default async function SignInPage({
           <h1 className="text-center text-sm font-medium text-card-foreground">
             Sign in to continue
           </h1>
+
           <p className="mt-1 text-center text-xs text-muted-foreground">
             Access to production run traces requires a Google account.
           </p>
@@ -73,21 +80,34 @@ export default async function SignInPage({
                 });
               }}
             >
-              <p className="text-center font-mono text-[0.7rem] text-muted-foreground">local test login</p>
+              <p className="text-center font-mono text-[0.7rem] text-muted-foreground">
+                local test login
+              </p>
+
+              <label htmlFor="dev-email" className="sr-only">
+                Email
+              </label>
               <input
+                id="dev-email"
                 name="email"
                 type="email"
                 placeholder="email"
                 required
                 className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
               />
+
+              <label htmlFor="dev-password" className="sr-only">
+                Password
+              </label>
               <input
+                id="dev-password"
                 name="password"
                 type="password"
                 placeholder="password"
                 required
                 className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
               />
+
               <Button type="submit" size="lg" className="w-full">
                 Sign in
               </Button>
@@ -95,8 +115,14 @@ export default async function SignInPage({
           )}
 
           {error && (
-            <div className="mt-4 flex items-start gap-2 rounded-lg border border-status-failure/30 bg-status-failure/10 px-3 py-2 text-xs text-status-failure">
-              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+            <div
+              role="alert"
+              className="mt-4 flex items-start gap-2 rounded-lg border border-status-failure/30 bg-status-failure/10 px-3 py-2 text-xs text-status-failure"
+            >
+              <AlertTriangle
+                aria-hidden="true"
+                className="mt-0.5 size-3.5 shrink-0"
+              />
               <span>
                 {error === "AccessDenied"
                   ? "This Google account isn't authorized to view this project."
