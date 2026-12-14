@@ -57,6 +57,43 @@ def test_record_keeps_every_slot_and_saves_sorted_json(tmp_path):
     assert list(saved["entries"]) == ["a", "z"] and saved["entries"]["a"]["response"] == 2
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"version": 2, "entries": {}},
+        {"version": 1, "entries": {"slot": {}}},
+    ],
+)
+def test_load_rejects_unsupported_versions_and_malformed_entries_with_path(payload, tmp_path):
+    path = tmp_path / "invalid.json"
+    path.write_text(json.dumps(payload))
+
+    with pytest.raises(ValueError) as exc_info:
+        cas.Cassette(str(path), "replay")
+
+    assert str(path) in str(exc_info.value)
+
+
+def test_failed_atomic_save_preserves_previous_recording(tmp_path, monkeypatch):
+    path = tmp_path / "c.json"
+    recorder = cas.Cassette(str(path), "record")
+    recorder.run("slot", {}, lambda: "original")
+    recorder.save()
+    previous_contents = path.read_text()
+    recorder.run("slot", {}, lambda: "updated")
+
+    def interrupt_replace(*_args):
+        raise OSError("simulated interruption")
+
+    monkeypatch.setattr(cas.os, "replace", interrupt_replace)
+    with pytest.raises(OSError, match="simulated interruption"):
+        recorder.save()
+
+    assert path.read_text() == previous_contents
+    assert cas.Cassette(str(path), "replay").run("slot", {}, never) == "original"
+    assert list(tmp_path.glob(".c.json.*.tmp")) == []
+
+
 def test_live_mode_calls_out_and_records_nothing(tmp_path):
     live = cas.Cassette(str(tmp_path / "c.json"), "live")
     assert live.run("a", {}, lambda: "x") == "x"
