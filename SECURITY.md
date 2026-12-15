@@ -46,3 +46,8 @@ those upstream).
   then clean history; deleting the commit is not enough.
 - Secrets are scanned on every push and PR (gitleaks), and dependencies are
   monitored by Dependabot and CodeQL.
+
+## Threat model
+
+A written threat model for the ingest API and web viewer is in
+[docs/threat-model.md](docs/threat-model.md).
