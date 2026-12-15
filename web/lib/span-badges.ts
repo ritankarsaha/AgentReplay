@@ -19,6 +19,13 @@ export function spanBadges(span: SpanOut): SpanBadge[] {
     case "policy": {
       const allowed = out.decision === "allow";
       badges.push({ label: allowed ? "allowed" : `denied: ${String(out.rule)}`, tone: allowed ? "ok" : "bad" });
+      if (obj(out.details).simulated === true) {
+        badges.push({
+          label: "sandbox connector",
+          tone: "sim",
+          hint: "Token issuance and revocation are real; the connector behind it is simulated.",
+        });
+      }
       break;
     }
     case "scope_violation":
