@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import crud
@@ -10,12 +11,12 @@ from ..assertion_spec import AssertionSpecNotConfigured, RunNotClassifiedError
 from ..config import get_settings
 from ..db import get_db
 from ..deps import get_current_project
-from ..models import Project
+from ..models import Project, RegressionCase
 from ..pagination import mark_deprecated_list, parse_ts_cursor_or_400
 from ..security import rate_limiter
 from ..regression import (
-    InvalidStatusTransition,
-    apply_status_transition,
+    VALID_STATUSES,
+    can_transition,
     create_case_from_capture,
     create_case_from_run,
 )
@@ -173,16 +174,42 @@ async def update_case_status(
     """Transition a case's status. 409 on a not-allowed transition, 400 for an
     unknown status value.
     """
-    case = await crud.get_regression_case(db, project_id=project.id, case_id=case_id)
-    if case is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Regression case not found")
+    if body.status not in VALID_STATUSES:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"'{body.status}' is not a valid status (one of {sorted(VALID_STATUSES)})",
+        )
 
-    try:
-        apply_status_transition(case, body.status)
-    except InvalidStatusTransition as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
-    except ValueError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
+    # Atomic compare-and-set: the database checks the current status as part
+    # of the UPDATE, so overlapping requests cannot both transition the row.
+    allowed_from = [
+        current for current in VALID_STATUSES if can_transition(current, body.status)
+    ]
+    result = await db.execute(
+        update(RegressionCase)
+        .where(
+            RegressionCase.id == case_id,
+            RegressionCase.project_id == project.id,
+            RegressionCase.status.in_(allowed_from),
+        )
+        .values(status=body.status)
+        .returning(RegressionCase)
+    )
+    case = result.scalar_one_or_none()
+
+    if case is None:
+        exists = await db.scalar(
+            select(RegressionCase.id).where(
+                RegressionCase.id == case_id,
+                RegressionCase.project_id == project.id,
+            )
+        )
+        if exists is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Regression case not found")
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Regression case '{case_id}' has already changed or cannot transition to '{body.status}'",
+        )
 
     await db.commit()
     await db.refresh(case)
