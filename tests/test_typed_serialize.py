@@ -142,3 +142,59 @@ def test_does_not_mutate_fingerprint_relevant_input_shape():
     source = inspect.getsource(_build_tool_payload)
     assert "to_typed_json" not in source
     assert "safe_serialize" in source
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"__agentreplay_type__": "tuple", "value": [1, 2]},
+        {"__agentreplay_type__": "set", "value": [1, 2]},
+        {"__agentreplay_type__": "str_fallback", "value": "raw"},
+        {"__agentreplay_type__": "dict", "value": {"nested": 1}},
+        {"__agentreplay_type__": "tuple", "value": (1, 2)},
+    ],
+)
+def test_dict_matching_recognized_envelope_round_trips_as_dict(value):
+    encoded = to_typed_json(value)
+    decoded = from_typed_json(encoded)
+    assert type(decoded) is dict
+    assert decoded == value
+
+
+def test_dict_with_unhashable_type_marker_value_round_trips():
+    value = {"__agentreplay_type__": ["not", "a", "tag"], "value": 123}
+    decoded = from_typed_json(to_typed_json(value))
+    assert type(decoded) is dict
+    assert decoded == value
+
+
+def test_existing_tagged_values_remain_readable():
+    assert from_typed_json({"__agentreplay_type__": "tuple", "value": [1, 2]}) == (1, 2)
+    assert from_typed_json({"__agentreplay_type__": "set", "value": [1, 2]}) == {1, 2}
+
+
+def test_record_and_replay_round_trip_preserves_envelope_shaped_dict():
+    import agentreplay
+    from agentreplay.replay.client import replay_mode
+
+    payload = {"__agentreplay_type__": "tuple", "value": [1, 2]}
+    calls = 0
+
+    @agentreplay.tool
+    def fetch_payload():
+        nonlocal calls
+        calls += 1
+        return payload
+
+    agentreplay.init(api_key="key", project_id="proj")
+    recorded = fetch_payload()
+    assert recorded == payload
+    spans = list(agentreplay.get_recorded_spans())
+    assert calls == 1
+
+    with replay_mode(spans):
+        replayed = fetch_payload()
+
+    assert calls == 1
+    assert type(replayed) is dict
+    assert replayed == payload

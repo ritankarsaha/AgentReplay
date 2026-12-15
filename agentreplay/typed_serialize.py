@@ -20,6 +20,7 @@ _DECODERS = {
     "decimal": lambda raw: Decimal(raw),
     "complex": lambda raw: complex(raw[0], raw[1]),
     "str_fallback": lambda raw: raw,
+    "dict": lambda raw: {k: from_typed_json(v) for k, v in raw.items()},
 }
 
 
@@ -27,10 +28,23 @@ def _tag(type_name: str, value: Any) -> dict:
     return {_TYPE_KEY: type_name, _VALUE_KEY: value}
 
 
+def _is_typed_envelope(value: dict) -> bool:
+    return (
+        set(value.keys()) == {_TYPE_KEY, _VALUE_KEY}
+        and isinstance(value[_TYPE_KEY], str)
+        and value[_TYPE_KEY] in _DECODERS
+    )
+
+
 def to_typed_json(value: Any) -> Any:
 
     if isinstance(value, dict):
-        return {k: to_typed_json(v) for k, v in value.items()}
+        encoded = {k: to_typed_json(v) for k, v in value.items()}
+        if _is_typed_envelope(encoded):
+            # Escape ordinary dicts whose keys and recognized marker match a
+            # wire envelope so replay restores the dict rather than decoding it.
+            return _tag("dict", encoded)
+        return encoded
     if isinstance(value, list):
         return [to_typed_json(v) for v in value]
     if value is None or isinstance(value, (str, int, float, bool)):
@@ -73,7 +87,7 @@ def from_typed_json(value: Any) -> Any:
     they always have.
     """
     if isinstance(value, dict):
-        if set(value.keys()) == {_TYPE_KEY, _VALUE_KEY} and value[_TYPE_KEY] in _DECODERS:
+        if _is_typed_envelope(value):
             return _DECODERS[value[_TYPE_KEY]](value[_VALUE_KEY])
         return {k: from_typed_json(v) for k, v in value.items()}
     if isinstance(value, list):
