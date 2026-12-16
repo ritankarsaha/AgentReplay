@@ -7,6 +7,7 @@ import { SimulatedBadge } from "@/components/simulated-badge";
 import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import type { Beat, BoxAnnotation } from "@/lib/control-plane";
+import { screenshotView } from "@/lib/screenshot-view";
 import { useCanSpeak } from "@/lib/use-browser";
 import { advance, pressPlay, stepTo } from "@/lib/walkthrough";
 
@@ -27,6 +28,10 @@ export function WalkthroughPlayer({
   const [index, setIndex] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [speak, setSpeak] = useState(false);
+  const [imageState, setImageState] = useState<{
+    sha: string;
+    status: "loaded" | "error";
+  } | null>(null);
   const spoken = useRef(-1);
   const canSpeak = useCanSpeak();
 
@@ -55,6 +60,8 @@ export function WalkthroughPlayer({
   if (!beat) return <p className="text-sm text-muted-foreground">No walkthrough was generated for this incident.</p>;
 
   const annotation = beat.screenshot_sha256 ? annotations.find((a) => a.sha256 === beat.screenshot_sha256) : undefined;
+  const shotStatus = imageState && imageState.sha === beat.screenshot_sha256 ? imageState.status : undefined;
+  const { showOverlay, showUnavailable } = screenshotView(shotStatus);
 
   const go = (target: number) => {
     const next = stepTo(target, last);
@@ -105,9 +112,21 @@ export function WalkthroughPlayer({
         {beat.screenshot_sha256 && (
           <figure className="flex flex-col gap-2">
             <div className="relative w-full max-w-xl overflow-hidden rounded-md border border-border">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={`${blobBase}/${beat.screenshot_sha256}`} alt="Booking confirmation page" className="block w-full" />
-              {annotation?.boxes.map((box, i) => (
+              {showUnavailable ? (
+                <div role="img" aria-label="Screenshot unavailable" className="flex min-h-40 w-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
+                  Screenshot unavailable: the image could not be loaded.
+                </div>
+              ) : (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  src={`${blobBase}/${beat.screenshot_sha256}`}
+                  alt="Booking confirmation page"
+                  className={showOverlay ? "block w-full" : "absolute h-px w-px opacity-0"}
+                  onLoad={() => setImageState({ sha: beat.screenshot_sha256!, status: "loaded" })}
+                  onError={() => setImageState({ sha: beat.screenshot_sha256!, status: "error" })}
+                />
+              )}
+              {showOverlay && annotation?.boxes.map((box, i) => (
                 <div
                   key={i}
                   className="pointer-events-none absolute rounded-sm border-2 border-status-failure bg-status-failure/15"
@@ -117,12 +136,18 @@ export function WalkthroughPlayer({
                     width: `${((box.x2 - box.x1) / box.w) * 100}%`,
                     height: `${((box.y2 - box.y1) / box.h) * 100}%`,
                   }}
-                />
+                >
+                  <span className="flex h-full items-center justify-center whitespace-nowrap px-1 text-[10px] font-medium text-status-failure">{annotation.prompt}</span>
+                </div>
               ))}
             </div>
             <figcaption className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <SimulatedBadge label="sandbox airline" />
-              {annotation && annotation.boxes.length > 0 ? (
+              {shotStatus === "error" ? (
+                <span>Screenshot unavailable, so no segmentation overlay is shown.</span>
+              ) : !showOverlay ? (
+                <span>Loading screenshot…</span>
+              ) : annotation && annotation.boxes.length > 0 ? (
                 <span>
                   Red box: {annotation.model} segmentation, prompt “{annotation.prompt}”. It marks the booked departure.
                 </span>
