@@ -29,13 +29,21 @@ def never(*_a, **_k):
     raise AssertionError("replay must not reach the network")
 
 
-def replaying(tmp_path, slots):
+def _recorded_cassette(tmp_path, slots, mode):
     path = tmp_path / "c.json"
     recorder = cas.Cassette(str(path), "record")
     for slot, response in slots.items():
         recorder.run(slot, {}, lambda response=response: response)
     recorder.save()
-    return cas.Cassette(str(path), "replay")
+    return cas.Cassette(str(path), mode)
+
+
+def replaying(tmp_path, slots):
+    return _recorded_cassette(tmp_path, slots, "replay")
+
+
+def fallback(tmp_path, slots):
+    return _recorded_cassette(tmp_path, slots, "fallback")
 
 
 def task():
@@ -60,6 +68,39 @@ def test_chooser_replays_a_recorded_pick(tmp_path):
     with cas.use(replaying(tmp_path, {"chooser": pick})):
         choice = LLMChooser(chat=never).choose(task())
     assert choice.chosen["flight"] == "6E-871"
+
+
+@pytest.mark.parametrize("bad_reply", ["not json", "{broken", '{"no_flight_key": 1}', '{"flight": "ZZ-9"}'])
+def test_chooser_fallback_serves_recording_on_unusable_live_output(tmp_path, bad_reply):
+    pick = json.dumps({"flight": "6E-871", "believed_depart": "07:30", "reason": "r"})
+    fb = fallback(tmp_path, {"chooser": pick})
+    with cas.use(fb):
+        choice = LLMChooser(chat=lambda *_a, **_k: bad_reply).choose(task())
+    assert choice.chosen["flight"] == "6E-871"
+    assert [slot for slot, _ in fb.fallbacks] == ["chooser"]
+    assert fb.live_calls == []
+
+
+def test_chooser_fallback_accepts_a_valid_decline(tmp_path):
+    recorded = json.dumps({"flight": "6E-871", "believed_depart": "07:30", "reason": "r"})
+    decline = json.dumps({"flight": None, "believed_depart": "", "reason": "nothing fits"})
+    fb = fallback(tmp_path, {"chooser": recorded})
+    with cas.use(fb):
+        choice = LLMChooser(chat=lambda *_a, **_k: decline).choose(task())
+    assert choice.chosen is None
+    assert fb.fallbacks == []
+    assert fb.live_calls == ["chooser"]
+
+
+def test_chooser_fallback_accepts_a_well_formed_selection(tmp_path):
+    recorded = json.dumps({"flight": "6E-871", "believed_depart": "07:30", "reason": "r"})
+    live_pick = json.dumps({"flight": "AI-505", "believed_depart": "08:10", "reason": "morning"})
+    fb = fallback(tmp_path, {"chooser": recorded})
+    with cas.use(fb):
+        choice = LLMChooser(chat=lambda *_a, **_k: live_pick).choose(task())
+    assert choice.chosen["flight"] == "AI-505"
+    assert fb.fallbacks == []
+    assert fb.live_calls == ["chooser"]
 
 
 def test_narrator_and_captioner_replay(tmp_path, travelbot_trace):

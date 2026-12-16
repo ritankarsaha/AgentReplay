@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Protocol, Tuple
+from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
 
 from controlplane import cassette
 
@@ -136,6 +136,16 @@ def parse_choice(text: str, results: List[dict]) -> Optional[dict]:
     return {**result, "believed_depart": believed[-5:], "reason": str(parsed.get("reason", ""))[:300]}
 
 
+def _valid_choice(text: Any, results: List[dict]) -> bool:
+    if not isinstance(text, str) or not text:
+        return False
+    try:
+        parse_choice(text, results)
+    except ChoiceError:
+        return False
+    return True
+
+
 class LLMChooser:
     def __init__(self, chat: Optional[Callable[..., str]] = None) -> None:
         self._chat = chat
@@ -150,7 +160,7 @@ class LLMChooser:
             "chooser",
             prompt,
             lambda: chat(prompt["user"], system=prompt["system"], max_tokens=CHOOSER_MAX_TOKENS),
-            valid=bool,
+            valid=lambda reply: _valid_choice(reply, task.results),
         )
         picked = parse_choice(text, task.results)
         rows = [_row(r, r["depart_at"][-5:], True) for r in task.results]
