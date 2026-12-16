@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import asyncio
 
+from .billing import reconcile_project_usage_to_billing
 from .celery_app import celery_app
 from .classifier import classify_run_async
 from .config import get_settings
 from .db import make_engine, make_session_factory
+from .models import Project
 
 
 async def _run(run_id: str) -> None:
@@ -54,3 +56,31 @@ def enqueue_classification(run_id: str) -> None:
     same pattern as `exporter._build_client`.
     """
     classify_run_task.delay(run_id)
+
+
+async def _sync_billing(project_id: str) -> None:
+    settings = get_settings()
+    if not settings.stripe_configured:
+        return
+    engine = make_engine(settings.database_url, ssl_mode=settings.database_ssl_mode)
+    try:
+        session_factory = make_session_factory(engine)
+        async with session_factory() as session:
+            project = await session.get(Project, project_id)
+            if project is not None:
+                await reconcile_project_usage_to_billing(
+                    session, project=project, settings=settings
+                )
+                await session.commit()
+    finally:
+        await engine.dispose()
+
+
+@celery_app.task(name="agentreplay.sync_billing_usage")
+def sync_billing_usage_task(project_id: str) -> None:
+    asyncio.run(_sync_billing(project_id))
+
+
+def enqueue_billing_sync(project_id: str) -> None:
+    """Best-effort enqueue of Stripe usage reconciliation in hosted mode."""
+    sync_billing_usage_task.delay(project_id)

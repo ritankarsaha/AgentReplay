@@ -6,13 +6,22 @@ from typing import Dict, Optional
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import Settings, get_settings
 from ..db import get_db
 from ..deps import get_current_project
+from ..metering import (
+    QuotaStatus,
+    compute_quota_status,
+    count_account_seats,
+    current_period_month,
+    get_billing_account,
+    get_usage_row,
+)
 from ..models import Project, Run, SpanModel
+from ..plans import SELF_HOSTED_PLAN, resolve_effective_plan
 from ..pricing import span_cost_usd
 
 router = APIRouter(tags=["usage"])
@@ -87,4 +96,164 @@ async def get_costs(
         credit_used_pct=round(100 * total / budget, 2) if budget else 0.0,
         scanned_spans=len(rows),
         truncated=truncated,
+    )
+
+
+class QuotaMetricOut(BaseModel):
+    used: int
+    limit: Optional[int]
+    remaining: Optional[int]
+    pct: float
+    warning: Optional[str]
+    exceeded: bool
+    overage: int
+    billed: int = 0
+
+
+class UsageSummaryOut(BaseModel):
+    project_id: str
+    period_month: str
+    deployment_mode: str
+    metered: bool
+    plan: str
+    plan_name: str
+    billing_status: str
+    spans: QuotaMetricOut
+    llm_spans: int
+    llm_calls: QuotaMetricOut
+    projects: QuotaMetricOut
+    seats: QuotaMetricOut
+    soft_warning: Optional[str]
+    upgrade_url: Optional[str]
+
+
+def _metric_out(q: QuotaStatus, *, billed: int = 0) -> QuotaMetricOut:
+    return QuotaMetricOut(
+        used=q.used,
+        limit=q.limit,
+        remaining=q.remaining,
+        pct=q.pct,
+        warning=q.warning,
+        exceeded=q.exceeded,
+        overage=q.overage,
+        billed=billed,
+    )
+
+
+@router.get("/v1/usage/summary", response_model=UsageSummaryOut)
+async def get_usage_summary(
+    period: Optional[str] = Query(
+        default=None, pattern=r"^\d{4}-\d{2}$", description="UTC month YYYY-MM (default: current)"
+    ),
+    project: Project = Depends(get_current_project),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> UsageSummaryOut:
+    period_month = period or current_period_month()
+    if not settings.is_hosted:
+        unlimited = QuotaMetricOut(
+            used=0,
+            limit=None,
+            remaining=None,
+            pct=0.0,
+            warning=None,
+            exceeded=False,
+            overage=0,
+            billed=0,
+        )
+        return UsageSummaryOut(
+            project_id=project.id,
+            period_month=period_month,
+            deployment_mode="self_hosted",
+            metered=False,
+            plan=SELF_HOSTED_PLAN.id,
+            plan_name=SELF_HOSTED_PLAN.name,
+            billing_status="self_hosted",
+            spans=unlimited,
+            llm_spans=0,
+            llm_calls=unlimited,
+            projects=unlimited,
+            seats=unlimited,
+            soft_warning=None,
+            upgrade_url=None,
+        )
+
+    usage = await get_usage_row(db, project_id=project.id, period_month=period_month)
+    account = await get_billing_account(db, project.owner_email)
+    plan, overage_allowed = resolve_effective_plan(account, settings)
+
+    span_count = usage.span_count if usage else 0
+    llm_span_count = usage.llm_span_count if usage else 0
+    server_llm_calls = usage.server_llm_calls if usage else 0
+    billed_spans = usage.billed_span_count if usage else 0
+    billed_llm = usage.billed_llm_calls if usage else 0
+
+    project_count = 1
+    seat_count = 1
+    if project.owner_email:
+        project_count = int(
+            await db.scalar(
+                select(func.count()).select_from(Project).where(Project.owner_email == project.owner_email)
+            )
+            or 0
+        )
+        seat_count = await count_account_seats(db, project.owner_email)
+
+    spans_q = compute_quota_status(
+        plan=plan,
+        metered=True,
+        period_month=period_month,
+        metric="spans",
+        used=span_count,
+        limit=plan.monthly_spans,
+        overage_allowed=overage_allowed,
+        settings=settings,
+    )
+    llm_q = compute_quota_status(
+        plan=plan,
+        metered=True,
+        period_month=period_month,
+        metric="llm_calls",
+        used=server_llm_calls,
+        limit=plan.monthly_llm_calls,
+        overage_allowed=overage_allowed,
+        settings=settings,
+    )
+    projects_q = compute_quota_status(
+        plan=plan,
+        metered=True,
+        period_month=period_month,
+        metric="projects",
+        used=project_count,
+        limit=plan.max_projects,
+        overage_allowed=False,
+        settings=settings,
+    )
+    seats_q = compute_quota_status(
+        plan=plan,
+        metered=True,
+        period_month=period_month,
+        metric="seats",
+        used=seat_count,
+        limit=plan.max_seats,
+        overage_allowed=False,
+        settings=settings,
+    )
+
+    warnings = [q.warning for q in (spans_q, llm_q, projects_q, seats_q) if q.warning]
+    return UsageSummaryOut(
+        project_id=project.id,
+        period_month=period_month,
+        deployment_mode="hosted",
+        metered=True,
+        plan=plan.id,
+        plan_name=plan.name,
+        billing_status=account.status if account else "active",
+        spans=_metric_out(spans_q, billed=billed_spans if usage else 0),
+        llm_spans=llm_span_count,
+        llm_calls=_metric_out(llm_q, billed=billed_llm if usage else 0),
+        projects=_metric_out(projects_q),
+        seats=_metric_out(seats_q),
+        soft_warning=warnings[0] if warnings else None,
+        upgrade_url=settings.billing_upgrade_url,
     )

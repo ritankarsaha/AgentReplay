@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from datetime import datetime
 from typing import List, Literal, Optional
 
@@ -8,9 +9,17 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import crud
+from ..billing import build_stripe_provider
 from ..config import Settings, get_settings
 from ..db import get_db
 from ..deps import ViewerUser, authorize_project, get_viewer_user
+from ..metering import (
+    check_project_creation_quota,
+    check_seat_addition_quota,
+    get_billing_account,
+    get_or_create_billing_account,
+    sync_account_seat_count,
+)
 from ..models import ProjectMember
 
 router = APIRouter(tags=["account"])
@@ -75,12 +84,19 @@ async def create_my_project(
     settings: Settings = Depends(get_settings),
 ) -> ProjectWithKeyOut:
     existing = await crud.list_projects_for_owner(db, owner_email=user.email)
-    if len(existing) >= settings.max_projects_per_user:
+    if settings.is_hosted:
+        await check_project_creation_quota(
+            db, owner_email=user.email, existing_count=len(existing), settings=settings
+        )
+    elif len(existing) >= settings.max_projects_per_user:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             f"Project limit reached ({settings.max_projects_per_user}). Contact us for more.",
         )
     project, api_key = await crud.create_project(db, name=body.name.strip(), owner_email=user.email)
+    if settings.is_hosted:
+        await get_or_create_billing_account(db, user.email)
+        await sync_account_seat_count(db, user.email)
     return ProjectWithKeyOut(**_out(project).model_dump(), api_key=api_key)
 
 
@@ -112,12 +128,37 @@ async def list_project_members(
     return MemberListOut(members=[MemberOut(email=m.email, role=m.role) for m in members])
 
 
+async def _sync_seats_to_stripe(
+    db: AsyncSession, owner_email: Optional[str], settings: Settings
+) -> None:
+    if not settings.is_hosted or not owner_email:
+        return
+    seats = await sync_account_seat_count(db, owner_email)
+    if not settings.stripe_configured:
+        return
+    account = await get_billing_account(db, owner_email)
+    if account is None or not account.stripe_subscription_item_seat_id:
+        return
+    try:
+        provider = build_stripe_provider(settings)
+        await provider.update_seat_quantity(
+            subscription_item_id=account.stripe_subscription_item_seat_id,
+            quantity=seats,
+        )
+    except Exception as exc:
+        print(
+            f"agentreplay-ingest: failed to sync seat quantity for {owner_email}: {exc}",
+            file=sys.stderr,
+        )
+
+
 @router.put("/v1/account/projects/{project_id}/members", response_model=MemberOut)
 async def set_project_member(
     project_id: str,
     body: MemberRequest,
     user: ViewerUser = Depends(get_viewer_user),
     db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> MemberOut:
     """Add a member, or change an existing member's role."""
     project, role = await authorize_project(db, project_id=project_id, email=user.email, write=True)
@@ -127,10 +168,17 @@ async def set_project_member(
     member = await db.get(ProjectMember, (project_id, email))
     _check_can_manage(role, body.role, member.role if member else None)
     if member is None:
+        await check_seat_addition_quota(
+            db,
+            owner_email=project.owner_email,
+            candidate_email=email,
+            settings=settings,
+        )
         db.add(ProjectMember(project_id=project_id, email=email, role=body.role))
     else:
         member.role = body.role
     await db.flush()
+    await _sync_seats_to_stripe(db, project.owner_email, settings)
     return MemberOut(email=email, role=body.role)
 
 
@@ -143,10 +191,13 @@ async def remove_project_member(
     email: str,
     user: ViewerUser = Depends(get_viewer_user),
     db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> None:
-    _, role = await authorize_project(db, project_id=project_id, email=user.email, write=True)
+    project, role = await authorize_project(db, project_id=project_id, email=user.email, write=True)
     member = await db.get(ProjectMember, (project_id, email.strip().lower()))
     if member is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Member not found")
     _check_can_manage(role, member.role)
     await db.delete(member)
+    await db.flush()
+    await _sync_seats_to_stripe(db, project.owner_email, settings)

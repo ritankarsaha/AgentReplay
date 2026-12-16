@@ -9,6 +9,7 @@ import { Quickstart } from "@/components/quickstart";
 import { RememberProject } from "@/components/remember-project";
 import { RunsTable } from "@/components/runs-table";
 import { TimezoneSync } from "@/components/timezone-sync";
+import { UsageQuotaBanner } from "@/components/usage-quota-banner";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   TZ_COOKIE,
@@ -26,7 +27,7 @@ import {
   resolveDay,
   totals,
 } from "@/lib/activity";
-import { getActivityHours, getRuns } from "@/lib/api";
+import { getActivityHours, getRuns, getUsageSummary } from "@/lib/api";
 import { getViewerContext } from "@/lib/viewer";
 
 function Stat({ label, value, tone }: { label: string; value: number | string; tone?: "bad" }) {
@@ -71,9 +72,10 @@ export default async function AgentDashboardPage({
   }
   const weekStart = weekDays[0].startMs;
 
-  const [hours, runs] = await Promise.all([
+  const [hours, runs, usage] = await Promise.all([
     getActivityHours(scope, weekStart, day.endMs, offsetAt(weekStart, zone)),
     getRuns(scope, 50),
+    getUsageSummary(scope).catch(() => null),
   ]);
 
   const dayHours = hoursInDay(day);
@@ -144,6 +146,8 @@ export default async function AgentDashboardPage({
           )}
         </div>
       </div>
+
+      {usage && <UsageQuotaBanner usage={usage} />}
 
       {!hasAnyData ? (
         <Quickstart projectName={project.name} keyPrefix={project.api_key_prefix} />

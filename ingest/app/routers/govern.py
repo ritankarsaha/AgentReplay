@@ -424,7 +424,7 @@ async def classify_incident_run(
         raise HTTPException(status.HTTP_409_CONFLICT, "Run is not in a classifiable state")
     if not settings.classifier_configured:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "No classifier backend is configured")
-    await classify_run_async(run.id, db, settings)
+    await classify_run_async(run.id, db, settings, raise_on_quota=True)
     await db.refresh(run)
     return ClassifyOut(
         run_id=run.id,

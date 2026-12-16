@@ -16,6 +16,7 @@ from typing import List, Optional
 import httpx
 
 from .config import DEFAULT_ENDPOINT
+from .exceptions import parse_quota_exceeded_response
 from .fingerprint import compute_fingerprint
 
 
@@ -89,10 +90,18 @@ def run_doctor(
         except httpx.HTTPError as exc:
             checks.append(Check("Test span ingested", False, f"/v1/spans: {exc}"))
             return checks
+        if sent.status_code == 402:
+            exc = parse_quota_exceeded_response(sent)
+            checks.append(Check("Test span ingested", False, f"Quota exceeded (402): {exc}"))
+            return checks
         if sent.status_code != 202:
             checks.append(Check("Test span ingested", False, f"/v1/spans -> {sent.status_code}: {sent.text[:120]}"))
             return checks
-        checks.append(Check("Test span ingested", True, f"run {run_id} should now be in your dashboard"))
+        detail = f"run {run_id} should now be in your dashboard"
+        quota_warn = sent.headers.get("X-AgentReplay-Quota-Warning")
+        if quota_warn:
+            detail = f"{detail} (warning: {quota_warn})"
+        checks.append(Check("Test span ingested", True, detail))
     finally:
         if client is None:
             http.close()

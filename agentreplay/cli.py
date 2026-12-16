@@ -274,6 +274,15 @@ def _build_parser() -> argparse.ArgumentParser:
         "--timeout", type=float, default=30.0, help="HTTP timeout in seconds (default: 30)"
     )
 
+    usage_parser = subparsers.add_parser(
+        "usage", help="Show monthly span/LLM-call quota usage for your project"
+    )
+    usage_parser.add_argument("--endpoint", default=None, help="Ingest API base URL")
+    usage_parser.add_argument("--api-key", default=None, help="API key (default: $AGENTREPLAY_API_KEY)")
+    usage_parser.add_argument("--period", default=None, help="UTC month YYYY-MM (default: current)")
+    usage_parser.add_argument("--json", action="store_true", dest="json_output", help="Emit JSON")
+    usage_parser.add_argument("--timeout", type=float, default=15.0, help="HTTP timeout in seconds")
+
     ci_parser = subparsers.add_parser("ci", help="CI gate commands (agentreplay/gate@v1)")
     ci_subparsers = ci_parser.add_subparsers(dest="ci_command", required=True)
 
@@ -674,6 +683,52 @@ def _cmd_redact_check(args: argparse.Namespace) -> int:
     return 1
 
 
+def _cmd_usage(args: argparse.Namespace) -> int:
+    import httpx
+
+    api_key = args.api_key or os.environ.get("AGENTREPLAY_API_KEY")
+    if not api_key:
+        print("error: no API key. Pass --api-key or set AGENTREPLAY_API_KEY.", file=sys.stderr)
+        return 1
+    endpoint = (args.endpoint or os.environ.get("AGENTREPLAY_ENDPOINT", DEFAULT_ENDPOINT)).rstrip("/")
+    params = {"period": args.period} if args.period else None
+    try:
+        resp = httpx.get(
+            f"{endpoint}/v1/usage/summary",
+            params=params,
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=args.timeout,
+        )
+    except httpx.RequestError as exc:
+        print(f"error: failed to fetch usage from {endpoint}: {exc}", file=sys.stderr)
+        return 1
+    if resp.status_code >= 400:
+        print(f"error: ingest API returned {resp.status_code}: {resp.text[:200]}", file=sys.stderr)
+        return 1
+    data = resp.json()
+    if args.json_output:
+        print(json.dumps(data, indent=2))
+        return 0
+    print(f"Plan: {data.get('plan_name')} ({data.get('deployment_mode')}) · Period: {data.get('period_month')}")
+    if not data.get("metered"):
+        print("Self-hosted deployment: unmetered (no quotas enforced).")
+        return 0
+    spans = data.get("spans") or {}
+    llm = data.get("llm_calls") or {}
+    projects = data.get("projects") or {}
+    seats = data.get("seats") or {}
+    def _fmt(val):
+        return f"{val:,}" if isinstance(val, int) else "unlimited"
+
+    print(f"  Spans:     {spans.get('used', 0):,} / {_fmt(spans.get('limit'))}")
+    print(f"  LLM calls: {llm.get('used', 0):,} / {_fmt(llm.get('limit'))}")
+    print(f"  Projects:  {projects.get('used', 0)} / {_fmt(projects.get('limit'))}")
+    print(f"  Seats:     {seats.get('used', 0)} / {_fmt(seats.get('limit'))}")
+    if data.get("soft_warning"):
+        print(f"Warning: {data['soft_warning']}", file=sys.stderr)
+    return 0
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -693,6 +748,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return _cmd_ci_gate(args)
     if args.command == "redact-check":
         return _cmd_redact_check(args)
+    if args.command == "usage":
+        return _cmd_usage(args)
     parser.print_help()
     return 1
 

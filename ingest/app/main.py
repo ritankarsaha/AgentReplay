@@ -14,7 +14,8 @@ from . import models
 from .config import get_settings
 from .db import Base, engine
 from .limits import BodySizeLimitMiddleware
-from .routers import account, activity, auth_events, evidence, govern, regression, runs, spans, usage
+from .metering import QuotaExceededError
+from .routers import account, activity, auth_events, billing, evidence, govern, regression, runs, spans, usage
 
 
 @asynccontextmanager
@@ -42,6 +43,12 @@ def create_app() -> FastAPI:
         )
         return JSONResponse(status_code=422, content={"detail": detail})
 
+    @app.exception_handler(QuotaExceededError)
+    async def quota_exceeded_handler(
+        _request: Request, exc: QuotaExceededError
+    ) -> JSONResponse:
+        return exc.to_response()
+
     settings = get_settings()
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_bytes)
     app.add_middleware(
@@ -59,6 +66,7 @@ def create_app() -> FastAPI:
     app.include_router(regression.router)
     app.include_router(auth_events.router)
     app.include_router(usage.router)
+    app.include_router(billing.router)
     app.include_router(govern.router)
     app.include_router(evidence.router)
 

@@ -11,7 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .classifier import build_trace_summary
 from .config import Settings
+from .metering import check_and_consume_llm_quota
 from .models import Run
+from .security import rate_limiter
 
 ASSERTION_SPEC_TOOL_NAME = "generate_assertion_spec"
 
@@ -385,6 +387,24 @@ async def generate_assertion_spec_for_run(
     """
     if run.classification_status != "done":
         raise RunNotClassifiedError(run.id)
+
+    # Check configuration before consuming per-hour rate limits or monthly quota (#39).
+    if generate_fn is generate_assertion_spec and not settings.assertion_spec_configured:
+        if settings.assertion_spec_backend == "nim":
+            raise AssertionSpecNotConfigured("AGENTREPLAY_INGEST_ASSERTION_SPEC_NIM_API_KEY is not set")
+        if settings.assertion_spec_backend == "meta":
+            raise AssertionSpecNotConfigured(
+                "AGENTREPLAY_INGEST_ASSERTION_SPEC_META_API_KEY (or ..._META_API_KEY) is not set"
+            )
+        raise AssertionSpecNotConfigured("AGENTREPLAY_INGEST_ANTHROPIC_API_KEY is not set")
+
+    rate_limiter.check(
+        f"llm:{run.project_id}",
+        limit=settings.llm_rate_limit_per_hour,
+        window_seconds=3600,
+        label="LLM-backed requests",
+    )
+    await check_and_consume_llm_quota(session, project_id=run.project_id, settings=settings)
 
     trace_summary = build_trace_summary(run, run.spans)
     diagnosis = run.diagnosis or {}

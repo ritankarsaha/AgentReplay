@@ -17,6 +17,7 @@ from typing import Union
 
 import httpx
 
+from ..exceptions import parse_quota_exceeded_response
 from .exceptions import TraceFetchError
 
 RUNS_PATH = "/v1/runs"
@@ -44,6 +45,8 @@ def fetch_run(run_id: str, *, endpoint: str, api_key: str, timeout: float = 30.0
 
     if response.status_code == 401:
         raise TraceFetchError(run_id, "401 Unauthorized — check the API key")
+    if response.status_code == 402:
+        raise TraceFetchError(run_id, f"402 Plan quota exceeded — {parse_quota_exceeded_response(response)}")
     if response.status_code == 404:
         raise TraceFetchError(run_id, f"run not found at {endpoint}{RUNS_PATH}/{run_id}")
     if response.status_code >= 400:

@@ -6,10 +6,14 @@ import { revalidatePath } from "next/cache";
 import { auth } from "@/auth";
 import {
   IngestApiError,
+  createBillingCheckout,
+  createBillingPortal,
   createProject,
   listProjects,
   rotateProjectKey,
+  syncBillingUsage,
   type ProjectWithKey,
+  type SyncUsageOut,
 } from "@/lib/api";
 import { disableShare, enableShare, resolveIncident } from "@/lib/control-plane";
 import { PROJECT_COOKIE, projectScopeOrNull } from "@/lib/viewer";
@@ -123,5 +127,48 @@ export async function resolveIncidentAction(incidentId: string): Promise<Inciden
     return { ok: true, shareToken: null };
   } catch (err) {
     return { ok: false, message: err instanceof IngestApiError ? err.message : "Could not resolve the incident." };
+  }
+}
+
+export type BillingRedirectResult = { ok: true; url: string } | { ok: false; message: string };
+export type BillingSyncResult = { ok: true; sync: SyncUsageOut } | { ok: false; message: string };
+
+export async function startCheckoutAction(plan: "pro" | "enterprise"): Promise<BillingRedirectResult> {
+  try {
+    const email = await requireEmail();
+    const session = await createBillingCheckout(email, plan);
+    return { ok: true, url: session.url };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof IngestApiError ? err.message : "Could not start checkout session.",
+    };
+  }
+}
+
+export async function openBillingPortalAction(): Promise<BillingRedirectResult> {
+  try {
+    const email = await requireEmail();
+    const portal = await createBillingPortal(email);
+    return { ok: true, url: portal.url };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof IngestApiError ? err.message : "Could not open billing portal.",
+    };
+  }
+}
+
+export async function syncBillingUsageAction(): Promise<BillingSyncResult> {
+  try {
+    const email = await requireEmail();
+    const sync = await syncBillingUsage(email);
+    revalidatePath("/billing");
+    return { ok: true, sync };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof IngestApiError ? err.message : "Could not sync usage to billing.",
+    };
   }
 }

@@ -59,6 +59,39 @@ class Settings(BaseSettings):
     llm_rate_limit_per_hour: int = 30
     max_projects_per_user: int = 5
 
+    # Deployment mode & plan limits (Issue #158).
+    # Self-hosted deployments (`deployment_mode="self_hosted"` and `hosted=False`)
+    # are NEVER metered, never enforce plan quotas, and never phone home to
+    # external billing services. Set `AGENTREPLAY_INGEST_HOSTED=true` (or
+    # `AGENTREPLAY_INGEST_DEPLOYMENT_MODE=hosted`) on the hosted service.
+    deployment_mode: str = "self_hosted"
+    hosted: bool = False
+
+    # Free-tier defaults (hosted mode).
+    free_plan_max_projects: int = 1
+    free_plan_monthly_spans: int = 5_000
+    free_plan_monthly_llm_calls: int = 50
+    free_plan_max_seats: int = 1
+    soft_warning_ratio: float = 0.8
+
+    # Stripe billing integration (used only when `is_hosted` is True).
+    stripe_secret_key: Optional[str] = None
+    stripe_webhook_secret: Optional[str] = None
+    stripe_api_base: str = "https://api.stripe.com"
+    stripe_price_pro_seat: Optional[str] = None
+    stripe_price_pro_usage: Optional[str] = None
+    stripe_price_enterprise_seat: Optional[str] = None
+    stripe_price_enterprise_usage: Optional[str] = None
+    stripe_meter_event_name: Optional[str] = None
+    stripe_llm_meter_event_name: Optional[str] = None
+    stripe_meter_mode: str = "overage"  # "overage" | "total"
+
+    # Viewer billing URLs surfaced in 402 quota errors and Checkout/Portal flows.
+    viewer_base_url: str = "http://localhost:3000"
+    billing_portal_return_url: Optional[str] = None
+    billing_success_url: Optional[str] = None
+    billing_cancel_url: Optional[str] = None
+
     # Celery + classifier (chunk 3.6, CLAUDE.md §3.6). `redis_url` doubles as
     # both Celery broker and result backend — one moving part, not two.
     redis_url: str = DEFAULT_REDIS_URL
@@ -85,6 +118,31 @@ class Settings(BaseSettings):
     assertion_spec_nim_api_key: Optional[str] = None
     assertion_spec_nim_model: str = DEFAULT_ASSERTION_SPEC_NIM_MODEL
     assertion_spec_meta_api_key: Optional[str] = None
+
+    @property
+    def is_hosted(self) -> bool:
+        """True only on the hosted service; self-hosted is never metered or billed."""
+        return bool(self.hosted) or self.deployment_mode.strip().lower() == "hosted"
+
+    @property
+    def stripe_configured(self) -> bool:
+        return self.is_hosted and bool(self.stripe_secret_key)
+
+    @property
+    def billing_upgrade_url(self) -> str:
+        return f"{self.viewer_base_url.rstrip('/')}/billing"
+
+    @property
+    def resolved_billing_portal_return_url(self) -> str:
+        return self.billing_portal_return_url or self.billing_upgrade_url
+
+    @property
+    def resolved_billing_success_url(self) -> str:
+        return self.billing_success_url or f"{self.billing_upgrade_url}?checkout=success"
+
+    @property
+    def resolved_billing_cancel_url(self) -> str:
+        return self.billing_cancel_url or f"{self.billing_upgrade_url}?checkout=cancel"
 
     @property
     def cors_origin_list(self) -> list[str]:
