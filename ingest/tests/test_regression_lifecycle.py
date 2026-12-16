@@ -3,7 +3,15 @@ from __future__ import annotations
 import pytest
 
 from app.models import RegressionCase
-from app.regression import InvalidStatusTransition, apply_status_transition, can_transition
+from agentreplay.regression.gate import DEFAULT_THRESHOLDS
+from app.regression import (
+    VALID_PRIORITIES,
+    InvalidPriorityError,
+    InvalidStatusTransition,
+    apply_status_transition,
+    can_transition,
+    validate_priority,
+)
 
 
 @pytest.mark.parametrize(
@@ -58,3 +66,18 @@ def test_apply_status_transition_rejects_unknown_status_value():
     case = _case("proposed")
     with pytest.raises(ValueError, match="not a valid status"):
         apply_status_transition(case, "not-a-real-status")
+
+
+@pytest.mark.parametrize("priority", ["P0", "P1", "P2"])
+def test_validate_priority_accepts_supported_values(priority):
+    validate_priority(priority)
+
+
+@pytest.mark.parametrize("priority", ["P3", "p1", "P1 ", "", "high"])
+def test_validate_priority_rejects_unknown_values(priority):
+    with pytest.raises(InvalidPriorityError, match="not a valid priority"):
+        validate_priority(priority)
+
+
+def test_valid_priorities_match_gate_thresholds():
+    assert VALID_PRIORITIES == frozenset(DEFAULT_THRESHOLDS)

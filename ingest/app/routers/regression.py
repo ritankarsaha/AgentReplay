@@ -14,10 +14,12 @@ from ..models import Project
 from ..pagination import mark_deprecated_list, parse_ts_cursor_or_400
 from ..security import rate_limiter
 from ..regression import (
+    InvalidPriorityError,
     InvalidStatusTransition,
     apply_status_transition,
     create_case_from_capture,
     create_case_from_run,
+    validate_priority,
 )
 from ..schemas import (
     CaptureProductionRequest,
@@ -48,9 +50,14 @@ async def register_case(
     """Promote a recorded run's failure into a `proposed` regression case.
 
     Generates an assertion spec first if the run doesn't have one yet. 400 on
-    a malformed `entrypoint`; 404 if the run doesn't exist; 409 if not
-    classified yet; 503 if no Sonnet/NIM key is configured.
+    a malformed `entrypoint` or unknown `priority`; 404 if the run doesn't
+    exist; 409 if not classified yet; 503 if no Sonnet/NIM key is configured.
     """
+    try:
+        validate_priority(body.priority)
+    except InvalidPriorityError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
+
     run = await crud.get_run_with_spans(db, project_id=project.id, run_id=body.run_id)
     if run is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
@@ -69,7 +76,7 @@ async def register_case(
             priority=body.priority,
             created_by=body.created_by,
         )
-    except EntrypointFormatError as exc:
+    except (EntrypointFormatError, InvalidPriorityError) as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
     except RunNotClassifiedError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
@@ -90,7 +97,7 @@ async def capture_production_case(
     db: AsyncSession = Depends(get_db),
 ) -> RegressionCaseOut:
     """Capture a production incident into a `proposed` case with no source run.
-    400 on a malformed `entrypoint`.
+    400 on a malformed `entrypoint` or unknown `priority`.
     """
     try:
         case = await create_case_from_capture(
@@ -109,7 +116,7 @@ async def capture_production_case(
             failure_class=body.failure_class,
             created_by=body.created_by,
         )
-    except EntrypointFormatError as exc:
+    except (EntrypointFormatError, InvalidPriorityError) as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
 
     return regression_case_to_out(case)
