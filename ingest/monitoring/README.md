@@ -24,3 +24,10 @@ promtool test rules ingest/monitoring/alerts.test.yml
 In staging, generate controlled HTTP 5xx traffic until the error-rate alert
 crosses its threshold. Confirm `IngestHighRequestErrorRate` enters firing state
 in Prometheus, then restore the service. Do not inject failures into production.
+
+## Health endpoints
+
+- `/healthz` is liveness: it only confirms that the API process is running.
+- `/readyz` is readiness: it performs bounded checks against PostgreSQL and
+  Redis and returns HTTP 503 if either dependency is unavailable. Fly routes
+  traffic using this endpoint.
