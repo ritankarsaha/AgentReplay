@@ -77,6 +77,7 @@ jobs:
             .basedpyright/baseline.json
             ingest/.basedpyright/baseline.json
           if-no-files-found: warn
+          include-hidden-files: true
 
       - name: Run SDK tests and collect coverage
         run: pytest -q --cov=agentreplay --cov=controlplane --cov-report=xml:coverage.xml --cov-report=term-missing
@@ -84,11 +85,23 @@ jobs:
       - name: Enforce coverage on changed Python lines
         run: diff-cover coverage.xml --compare-branch upstream/main --fail-under=100
 
+      - name: Run ingest tests and collect coverage
+        run: pytest tests -q --cov=app --cov-report=xml:ingest-coverage.xml --cov-report=term-missing
+        working-directory: ingest
+        env:
+          COVERAGE_FILE: .coverage.ingest
+
+      - name: Enforce coverage on changed ingest lines
+        run: diff-cover ingest/ingest-coverage.xml --compare-branch upstream/main --fail-under=100
+
       - name: Add coverage summary
         if: always()
         run: |
           if [ -f .coverage ]; then
             coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f ingest/.coverage.ingest ]; then
+            (cd ingest && COVERAGE_FILE=.coverage.ingest coverage report --format=markdown) >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload coverage report
@@ -96,5 +109,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: python-coverage
-          path: coverage.xml
+          path: |
+            coverage.xml
+            ingest/ingest-coverage.xml
           if-no-files-found: ignore
