@@ -49,9 +49,36 @@ curl -X PATCH "$AGENTREPLAY_ENDPOINT/v1/regression-cases/<case_id>" \
   -d '{"status": "active"}'
 ```
 
+## Ensemble mode (cross-model fragility)
+
+Pass `models` to fan each case out across multiple models and flag cases that
+pass on the current model (the first model unless `current-model` is set)
+but fail on another model as `fragile`:
+
+```yaml
+      - uses: <your-org>/agent-replay/.github/actions/agentreplay-gate@main
+        with:
+          api-key: ${{ secrets.AGENTREPLAY_API_KEY }}
+          trials: "3"
+          models: "claude-sonnet-4-6,gpt-4o,muse-spark-1.3"
+          max-calls: "30"
+          cache-dir: ".agentreplay/ensemble-cache"
+```
+
+- `models` — comma-separated list of models to evaluate (single-model behaviour
+  is preserved when omitted).
+- `current-model` — primary model to treat as baseline (defaults to the first
+  model in `models`).
+- `max-calls` / `max-budget` — optional cost guard limits per run; when reached,
+  remaining executions are skipped rather than marked as passing or failing.
+- `cache-dir` — optional directory to cache completed results for unchanged
+  cases across runs.
+- `fail-on-fragile` — set to `"true"` to block the PR on `fragile` cases
+  (defaults to `"false"`, non-blocking).
+
 ## Outputs
 
-- `verdict` — `pass` / `warn` / `fail` / `insufficient_evidence`
+- `verdict` — `pass` / `warn` / `fragile` / `fail` / `insufficient_evidence`
 - `report-path` — path to the rendered Markdown report (also written to the
   job's step summary, and posted as a sticky PR comment unless
   `post-comment: "false"`)
@@ -59,5 +86,6 @@ curl -X PATCH "$AGENTREPLAY_ENDPOINT/v1/regression-cases/<case_id>" \
 ## Exit codes
 
 `agentreplay ci gate` (what this action runs) exits `0` for
-`pass`/`warn`/`insufficient_evidence` — visible, non-blocking — and `1` for
-`fail`, which fails the check and blocks the PR.
+`pass`/`warn`/`fragile`/`insufficient_evidence` — visible, non-blocking — and
+`1` for `fail` (or `fragile` when `--fail-on-fragile` / `fail-on-fragile: "true"`
+is set), which fails the check and blocks the PR.
