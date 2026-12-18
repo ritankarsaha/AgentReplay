@@ -10,6 +10,7 @@ from ..config import get_settings
 from ..db import get_db
 from ..deps import get_current_project
 from ..models import Project
+from ..observability import SPANS_ACCEPTED, SPANS_DROPPED
 from ..security import rate_limiter
 from ..schemas import IngestResponse, SpanBatchIn
 from ..tasks import enqueue_classification
@@ -23,16 +24,7 @@ async def ingest_spans(
     project: Project = Depends(get_current_project),
     db: AsyncSession = Depends(get_db),
 ) -> IngestResponse:
-    """Wire contract for `agentreplay.exporter.BackgroundExporter` (chunk 1.4).
-
-    `runs` rows are derived lazily from the spans in this batch — there is
-    no separate run-lifecycle event from the SDK (see PROGRESS.md). Any run
-    with an `agentreplay.fail()` signal in this batch (chunk 3.5) is
-    enqueued for classification (chunk 3.6) — skipped if the classifier
-    backend has no API key configured (the normal local-dev state today,
-    see PROGRESS.md Blockers), so ingestion never fails or stalls on a
-    missing key.
-    """
+    """Wire contract for agentreplay.exporter.BackgroundExporter."""
     settings = get_settings()
     if len(batch.spans) > settings.max_spans_per_batch:
         raise HTTPException(
@@ -59,15 +51,18 @@ async def ingest_spans(
             framework=batch.framework,
         )
     except crud.ForeignRunError:
+        SPANS_DROPPED.inc(len(batch.spans))
         raise HTTPException(status.HTTP_409_CONFLICT, "run_id belongs to a different project")
 
-    if failed_run_ids and get_settings().classifier_configured:
+    SPANS_ACCEPTED.inc(accepted)
+    SPANS_DROPPED.inc(max(0, len(batch.spans) - accepted))
+
+    if failed_run_ids and settings.classifier_configured:
         for run_id in failed_run_ids:
             try:
                 enqueue_classification(run_id)
             except Exception as exc:
-                # Enqueueing must never fail the ingest request itself — a
-                # down Redis broker shouldn't take down span ingestion too.
+                # Broker trouble must not turn a successfully stored batch into a 5xx.
                 print(
                     f"agentreplay-ingest: failed to enqueue classification for {run_id}: {exc}",
                     file=sys.stderr,
