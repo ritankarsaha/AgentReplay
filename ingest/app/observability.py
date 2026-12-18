@@ -9,6 +9,8 @@ import time
 import uuid
 
 from fastapi import FastAPI, Request
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from starlette.responses import Response
 
@@ -26,6 +28,7 @@ logger = logging.getLogger("agentreplay.ingest")
 
 class JsonLogFormatter(logging.Formatter):
     """Format request metadata only. Never serialise request or response bodies."""
+
     def format(self, record: logging.LogRecord) -> str:
         payload = {
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(record.created)),
@@ -54,12 +57,11 @@ def configure_logging() -> None:
 def configure_tracing() -> None:
     """Create local spans and export them when an OTLP endpoint is configured."""
     try:
-        from opentelemetry import trace
         from opentelemetry.sdk.resources import Resource
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import BatchSpanProcessor
     except ImportError:
-        logger.warning("OpenTelemetry packages unavailable; tracing is disabled")
+        logger.warning("OpenTelemetry SDK unavailable; tracing is disabled")
         return
 
     if isinstance(trace.get_tracer_provider(), TracerProvider):
@@ -87,19 +89,22 @@ def install_observability(app: FastAPI) -> None:
         started = time.perf_counter()
         status_code = 500
         route = request.url.path
+        tracer = trace.get_tracer("agentreplay.ingest")
         try:
-            from opentelemetry import trace
-            tracer = trace.get_tracer("agentreplay.ingest")
             with tracer.start_as_current_span("http.server") as span:
                 span.set_attribute("http.request.method", request.method)
-                response = await call_next(request)
+                try:
+                    response = await call_next(request)
+                except Exception as exc:
+                    span.record_exception(exc)
+                    span.set_status(Status(StatusCode.ERROR))
+                    raise
                 status_code = response.status_code
                 route = getattr(request.scope.get("route"), "path", route)
                 span.set_attribute("http.route", route)
                 span.set_attribute("http.response.status_code", status_code)
-        except ImportError:
-            response = await call_next(request)
-            status_code = response.status_code
+                if status_code >= 500:
+                    span.set_status(Status(StatusCode.ERROR))
         finally:
             elapsed = time.perf_counter() - started
             route = getattr(request.scope.get("route"), "path", route)
