@@ -1,0 +1,43 @@
+name: Type-check baseline bootstrap
+
+on:
+  push:
+    branches: [issue-141-code-quality-gates]
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            ingest/pyproject.toml
+
+      - name: Install project dependencies
+        run: pip install -e ".[dev]" "./ingest[dev]"
+
+      - name: Generate initial type-check baselines
+        run: |
+          basedpyright --writebaseline
+          (cd ingest && basedpyright --writebaseline)
+
+      - name: Upload baselines
+        uses: actions/upload-artifact@v4
+        with:
+          name: initial-basedpyright-baselines
+          path: |
+            .basedpyright/baseline.json
+            ingest/.basedpyright/baseline.json
+          include-hidden-files: true
+          if-no-files-found: error
