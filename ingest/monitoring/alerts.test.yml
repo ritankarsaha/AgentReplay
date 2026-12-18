@@ -1,0 +1,22 @@
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: high request error rate fires
+    interval: 1m
+    input_series:
+      - series: 'agentreplay_ingest_http_requests_total{method="POST",route="/v1/spans",status="500"}'
+        values: '0+10x10'
+      - series: 'agentreplay_ingest_http_requests_total{method="POST",route="/v1/spans",status="202"}'
+        values: '0+10x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: IngestHighRequestErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Ingest API 5xx rate is above 5%
+              description: More than 5% of ingest API requests have failed for five minutes.
