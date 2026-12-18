@@ -210,7 +210,131 @@ async def test_usage_costs_aggregates_per_model_and_budget(client):
     assert body["unpriced_calls"] == 1
     assert body["credit_budget_usd"] == 150.0
     assert body["credit_remaining_usd"] == pytest.approx(144.5)
+    assert body["credit_used_pct"] == pytest.approx(round(100 * 5.5 / 150.0, 2))
     assert body["truncated"] is False
+    assert body["budget_coverage"]["complete"] is True
+    assert body["budget_coverage"]["scope"] == "complete"
+    assert body["budget_coverage"]["since"] is None
+    assert body["budget_coverage"]["max_spans_scanned"] == 20_000
+    assert body["budget_coverage"]["oldest_scanned_at"] is not None
+    assert body["budget_coverage"]["newest_scanned_at"] is not None
+
+
+def _timed_llm_span(sid: str, started_at: str, p: int, c: int, model: str = "muse-spark-1.3") -> dict:
+    return {
+        "id": sid, "run_id": "run-coverage", "parent_id": None, "type": "llm", "name": "chat",
+        "input": {"model": model}, "output": {"model": model, "usage": {"prompt_tokens": p, "completion_tokens": c}},
+        "error": None, "started_at": started_at, "duration_ms": 1.0, "fingerprint": sid,
+    }
+
+
+async def test_usage_costs_truncated_withholds_budget_balance_and_marks_coverage(client, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.routers import usage as usage_router
+
+    base = datetime(2026, 11, 1, 10, 0, tzinfo=timezone.utc)
+    t1 = base.isoformat()
+    t2 = (base + timedelta(minutes=1)).isoformat()
+    t3 = (base + timedelta(minutes=2)).isoformat()
+    spans = [
+        _timed_llm_span("trunc-1", t1, 1_000_000, 0),  # $1.25 (oldest, outside cap)
+        _timed_llm_span("trunc-2", t2, 1_000_000, 0),  # $1.25
+        _timed_llm_span("trunc-3", t3, 0, 1_000_000),  # $4.25 (newest)
+    ]
+    resp = await client.post(
+        "/v1/spans",
+        json={"project_id": "test-project", "agent_version": "v1", "framework": "raw", "spans": spans},
+        headers=auth_headers(TEST_API_KEY),
+    )
+    assert resp.status_code in (200, 201, 202), resp.text
+
+    monkeypatch.setattr(usage_router, "MAX_SPANS_SCANNED", 2)
+    resp = await client.get("/v1/usage/costs", headers=auth_headers(TEST_API_KEY))
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["truncated"] is True
+    assert body["scanned_spans"] == 2
+    assert body["total_cost_usd"] == pytest.approx(5.5)
+    assert body["credit_budget_usd"] == 150.0
+    assert body["credit_remaining_usd"] is None
+    assert body["credit_used_pct"] is None
+    cov = body["budget_coverage"]
+    assert cov["complete"] is False
+    assert cov["scope"] == "truncated"
+    assert cov["since"] is None
+    assert cov["max_spans_scanned"] == 2
+    assert datetime.fromisoformat(cov["oldest_scanned_at"]) == base + timedelta(minutes=1)
+    assert datetime.fromisoformat(cov["newest_scanned_at"]) == base + timedelta(minutes=2)
+
+
+async def test_usage_costs_since_filter_withholds_budget_balance_and_marks_coverage(client):
+    from datetime import datetime, timedelta, timezone
+
+    base = datetime(2026, 11, 2, 10, 0, tzinfo=timezone.utc)
+    t1 = base.isoformat()
+    t2 = (base + timedelta(hours=1)).isoformat()
+    spans = [
+        _timed_llm_span("since-1", t1, 1_000_000, 0),  # $1.25 (before since)
+        _timed_llm_span("since-2", t2, 0, 1_000_000),  # $4.25 (at since)
+    ]
+    resp = await client.post(
+        "/v1/spans",
+        json={"project_id": "test-project", "agent_version": "v1", "framework": "raw", "spans": spans},
+        headers=auth_headers(TEST_API_KEY),
+    )
+    assert resp.status_code in (200, 201, 202), resp.text
+
+    resp = await client.get(
+        "/v1/usage/costs", params={"since": t2}, headers=auth_headers(TEST_API_KEY)
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["truncated"] is False
+    assert body["scanned_spans"] == 1
+    assert body["total_cost_usd"] == pytest.approx(4.25)
+    assert body["credit_budget_usd"] == 150.0
+    assert body["credit_remaining_usd"] is None
+    assert body["credit_used_pct"] is None
+    cov = body["budget_coverage"]
+    assert cov["complete"] is False
+    assert cov["scope"] == "since"
+    assert datetime.fromisoformat(cov["since"]) == base + timedelta(hours=1)
+    assert datetime.fromisoformat(cov["oldest_scanned_at"]) == base + timedelta(hours=1)
+    assert datetime.fromisoformat(cov["newest_scanned_at"]) == base + timedelta(hours=1)
+
+
+async def test_usage_costs_since_and_truncated_reports_combined_scope(client, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.routers import usage as usage_router
+
+    base = datetime(2026, 11, 3, 10, 0, tzinfo=timezone.utc)
+    spans = [
+        _timed_llm_span(f"combo-{i}", (base + timedelta(minutes=i)).isoformat(), 1_000_000, 0)
+        for i in range(4)
+    ]
+    resp = await client.post(
+        "/v1/spans",
+        json={"project_id": "test-project", "agent_version": "v1", "framework": "raw", "spans": spans},
+        headers=auth_headers(TEST_API_KEY),
+    )
+    assert resp.status_code in (200, 201, 202), resp.text
+
+    monkeypatch.setattr(usage_router, "MAX_SPANS_SCANNED", 2)
+    since_dt = base + timedelta(minutes=1)
+    resp = await client.get(
+        "/v1/usage/costs", params={"since": since_dt.isoformat()}, headers=auth_headers(TEST_API_KEY)
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["truncated"] is True
+    assert body["scanned_spans"] == 2
+    assert body["total_cost_usd"] == pytest.approx(2.5)
+    assert body["credit_remaining_usd"] is None
+    assert body["credit_used_pct"] is None
+    cov = body["budget_coverage"]
+    assert cov["complete"] is False
+    assert cov["scope"] == "since_and_truncated"
+    assert datetime.fromisoformat(cov["since"]) == since_dt
 
 
 async def test_usage_costs_requires_auth_and_is_tenant_scoped(client):
