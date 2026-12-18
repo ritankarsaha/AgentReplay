@@ -9,7 +9,7 @@ import { PromoteCaseCard } from "@/components/promote-case-card";
 import { RunHeader } from "@/components/run-header";
 import { RunSpansSection } from "@/components/run-spans-section";
 import { getRun, getRunSpansPage } from "@/lib/api";
-import { getIncidents } from "@/lib/control-plane";
+import { getIncidents, getModelRuns } from "@/lib/control-plane";
 import { requireProjectScope } from "@/lib/viewer";
 
 export default async function RunDetailPage({
@@ -23,9 +23,10 @@ export default async function RunDetailPage({
 
   if (!run) notFound();
 
-  const [spansPage, incident] = await Promise.all([
+  const [spansPage, incident, modelRuns] = await Promise.all([
     getRunSpansPage(scope, run.id, { limit: 200, includeTotal: true }),
     run.status === "halted" ? getIncidents(scope, { runId: run.id, limit: 1 }).then((list) => list[0] ?? null) : Promise.resolve(null),
+    getModelRuns(scope, run.id),
   ]);
   const culpritSpanId = run.diagnosis?.culprit_span_id ?? run.root_span_id;
 
@@ -51,6 +52,7 @@ export default async function RunDetailPage({
         initialNextCursor={spansPage.next_cursor}
         totalCount={spansPage.total_count}
         culpritSpanId={culpritSpanId}
+        modelRuns={modelRuns}
       />
     </main>
   );

@@ -3,8 +3,10 @@ import { Crosshair } from "lucide-react";
 import { ErrorBanner } from "@/components/error-banner";
 import { JsonViewer } from "@/components/json-viewer";
 import { FACT_SPAN_TYPES, SpanFacts } from "@/components/span-facts";
+import { ModelRunsPanel } from "@/components/model-runs-panel";
 import { SpanTypeBadge } from "@/components/span-type-badge";
 import { Tag } from "@/components/ui/tag";
+import type { ModelRunOut } from "@/lib/control-plane";
 import { spanBadges } from "@/lib/span-badges";
 import { formatDuration, formatTimestamp } from "@/lib/format";
 import { SPAN_TYPE_COLORS } from "@/lib/span-colors";
@@ -23,18 +25,20 @@ function hasContent(data: unknown): boolean {
 /**
  * One row of the flattened waterfall grid: a label cell (indent + badge +
  * name + duration) and a track cell containing a positioned waterfall bar.
- * If the span has an error or non-empty payloads, a full-width detail row
- * follows (via `grid-column: 1 / -1`).
+ * If the span has an error, non-empty payloads, or model runs, a full-width
+ * detail row follows (via `grid-column: 1 / -1`).
  */
 export function SpanRow({
   node,
   bounds,
   index,
   isCulprit = false,
+  modelRuns,
 }: {
   node: SpanNode;
   bounds: TimeBounds;
   index: number;
+  modelRuns: ModelRunOut[];
   /** Highlighted as the span the classifier (chunk 3.6) blamed for the failure. */
   isCulprit?: boolean;
 }) {
@@ -42,7 +46,7 @@ export function SpanRow({
   const color = SPAN_TYPE_COLORS[span.type];
   const { offsetPct, widthPct } = timelinePosition(span, bounds);
   const rowTint = isCulprit ? "" : index % 2 === 1 ? "bg-white/[0.02]" : "";
-  const showDetails = Boolean(span.error) || hasContent(span.input) || hasContent(span.output);
+  const showDetails = Boolean(span.error) || hasContent(span.input) || hasContent(span.output) || modelRuns.length > 0;
   const badges = spanBadges(span);
 
   return (
@@ -90,6 +94,7 @@ export function SpanRow({
             <JsonViewer data={span.input} label="input" />
             <JsonViewer data={span.output} label="output" />
           </div>
+          <ModelRunsPanel span={span} modelRuns={modelRuns} />
         </div>
       )}
     </div>
