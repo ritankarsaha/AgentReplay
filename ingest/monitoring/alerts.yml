@@ -1,0 +1,32 @@
+groups:
+  - name: agentreplay-ingest
+    rules:
+      - alert: IngestHighRequestErrorRate
+        expr: |
+          sum(rate(agentreplay_ingest_http_requests_total{status=~"5.."}[5m]))
+          / clamp_min(sum(rate(agentreplay_ingest_http_requests_total[5m])), 0.001) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Ingest API 5xx rate is above 5%
+          description: More than 5% of ingest API requests have failed for five minutes.
+
+      - alert: IngestHighRequestLatency
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(agentreplay_ingest_http_request_duration_seconds_bucket[5m]))) > 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Ingest API p95 latency is above one second
+          description: The 95th percentile request latency has exceeded one second for ten minutes.
+
+      - alert: IngestCeleryQueueBacklog
+        expr: agentreplay_ingest_celery_queue_depth > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Classification queue is backing up
+          description: More than 100 Celery tasks are waiting for five minutes.
