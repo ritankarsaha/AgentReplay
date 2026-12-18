@@ -88,7 +88,7 @@ def install_observability(app: FastAPI) -> None:
         request.state.request_id = request_id
         started = time.perf_counter()
         status_code = 500
-        route = request.url.path
+        route = "unmatched"
         tracer = trace.get_tracer("agentreplay.ingest")
         try:
             with tracer.start_as_current_span("http.server") as span:
@@ -100,7 +100,7 @@ def install_observability(app: FastAPI) -> None:
                     span.set_status(Status(StatusCode.ERROR))
                     raise
                 status_code = response.status_code
-                route = getattr(request.scope.get("route"), "path", route)
+                route = getattr(request.scope.get("route"), "path", "unmatched")
                 span.set_attribute("http.route", route)
                 span.set_attribute("http.response.status_code", status_code)
                 if status_code >= 500:
