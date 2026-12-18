@@ -1,17 +1,12 @@
 # AgentReplay ingest API — Fly.io deployment config.
-# Two process groups, one image (see ../Dockerfile): `app` serves the FastAPI
-# ingest API, `worker` runs the Celery classifier/assertion-spec consumer.
-# Both must stay always-on — `auto_stop_machines = "off"` on `app` mirrors
-# AgentBook's "must not be changed" note: a suspended `worker` machine stops
-# draining the classification queue (CLAUDE.md §3.6).
+# Two process groups, one image (see ../Dockerfile): app serves FastAPI and
+# worker runs the Celery classifier/assertion-spec consumer.
+# Both must stay always-on; a stopped worker leaves the classification queue undrained.
 
 app = "agentreplay-ingest"
 primary_region = "syd"
 
-# Build context must be the monorepo root (not this ingest/ dir) since the
-# image also needs the root `agentreplay` SDK package — see Dockerfile.
-# Deploy this with: `flyctl deploy --config ingest/fly.toml --dockerfile
-# ingest/Dockerfile .` run from the repo root, not from ingest/.
+# Build context is the monorepo root because the image also ships the SDK.
 [build]
   dockerfile = "Dockerfile"
 
@@ -27,12 +22,13 @@ auto_start_machines = true
 min_machines_running = 1
 processes = ["app"]
 
+# Route traffic only when both the database and broker are reachable.
 [[http_service.checks]]
 grace_period = "10s"
 interval = "30s"
 method = "GET"
 timeout = "5s"
-path = "/healthz"
+path = "/readyz"
 
 [[vm]]
 memory = "256mb"
@@ -40,9 +36,7 @@ cpu_kind = "shared"
 cpus = 1
 processes = ["app"]
 
-# 256mb OOM-killed the classifier task's fork-pool child (found live
-# 2026-08-10: `agentreplay.classify_run` received, then kernel OOM kill at
-# ~91MB child RSS on top of the Celery parent) — 512mb is the floor here.
+# The classifier worker needs more memory than the API process.
 [[vm]]
 memory = "512mb"
 cpu_kind = "shared"
