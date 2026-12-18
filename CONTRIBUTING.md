@@ -112,3 +112,26 @@ Checklist:
 ## Releasing (maintainers)
 
 Tag `vX.Y.Z` on `main` after CI is green and the changelog is updated.
+
+
+## Local quality checks
+
+Install the repository's development tools and enable the hooks once:
+
+```bash
+pip install -e ".[dev]"
+pip install "./ingest[dev]"
+pre-commit install
+```
+
+Pre-commit runs Ruff on Python files and Prettier on files under `web/` when
+those files are staged. To run the same hooks across the current changes:
+
+```bash
+pre-commit run --all-files
+```
+
+The CI quality workflow also runs basedpyright against the committed baseline
+and checks that changed Python lines are covered by tests. When existing type
+errors are fixed, regenerate the relevant baseline deliberately and include
+that update in the pull request.
