@@ -15,6 +15,7 @@ from .celery_app import celery_app
 from .classifier import classify_run_async
 from .config import get_settings
 from .db import make_engine, make_session_factory
+from .observability import metrics
 
 
 async def _run(run_id: str) -> None:
@@ -43,7 +44,13 @@ async def _run(run_id: str) -> None:
 
 @celery_app.task(name="agentreplay.classify_run")
 def classify_run_task(run_id: str) -> None:
-    asyncio.run(_run(run_id))
+    try:
+        asyncio.run(_run(run_id))
+    except Exception:
+        metrics.celery_tasks_total.inc(task="agentreplay.classify_run", outcome="failed")
+        raise
+    else:
+        metrics.celery_tasks_total.inc(task="agentreplay.classify_run", outcome="succeeded")
 
 
 def enqueue_classification(run_id: str) -> None:
