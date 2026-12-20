@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentreplay.dev/schemas/span-ingest.schema.json",
+  "title": "AgentReplay POST /v1/spans request",
+  "type": "object",
+  "properties": {
+    "project_id": {
+      "type": ["string", "null"]
+    },
+    "agent_version": {
+      "type": ["string", "null"]
+    },
+    "framework": {
+      "type": ["string", "null"]
+    },
+    "spans": {
+      "type": "array",
+      "maxItems": 5000,
+      "items": {
+        "$ref": "#/$defs/Span"
+      }
+    }
+  },
+  "required": ["spans"],
+  "$defs": {
+    "Span": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "parent_id": {
+          "type": ["string", "null"]
+        },
+        "type": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "input": {
+          "type": "object"
+        },
+        "output": {},
+        "error": {
+          "type": ["object", "null"]
+        },
+        "started_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "duration_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "fingerprint": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "run_id",
+        "type",
+        "name",
+        "input",
+        "started_at",
+        "duration_ms",
+        "fingerprint"
+      ]
+    },
+    "IngestResponse": {
+      "type": "object",
+      "properties": {
+        "accepted": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": ["accepted"]
+    }
+  }
+}
