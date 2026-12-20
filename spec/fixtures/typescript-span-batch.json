@@ -1,0 +1,35 @@
+{
+  "agent_version": "typescript-conformance",
+  "framework": "agentreplay-typescript",
+  "spans": [
+    {
+      "id": "span-ts-contract",
+      "run_id": "run-ts-contract",
+      "parent_id": null,
+      "type": "llm",
+      "name": "anthropic.messages.create",
+      "input": {
+        "model": "claude-sonnet-4-5",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ]
+      },
+      "output": {
+        "id": "msg_ts_contract",
+        "content": [
+          {
+            "type": "text",
+            "text": "hello"
+          }
+        ]
+      },
+      "error": null,
+      "started_at": "2026-03-01T10:00:00.000Z",
+      "duration_ms": 42.5,
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  ]
+}

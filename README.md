@@ -50,6 +50,7 @@ tools, failures, redaction, replay, test generation and CI.
 | Path | What | License |
 |---|---|---|
 | `agentreplay/` | Python SDK + CLI (recorder, replay engine, test generator, regression runner) | Apache-2.0 |
+| `sdks/typescript/` | TypeScript recorder SDK for Anthropic and OpenAI clients | Apache-2.0 |
 | `examples/`, `tests/`, `.github/actions/` | Examples, SDK tests, the `agentreplay-gate` Action | Apache-2.0 |
 | `ingest/` | Hosted API: ingest, classifier, regression-case storage | Source-available ([ingest/LICENSE](ingest/LICENSE)) |
 | `web/` | Dashboard (Next.js) | Source-available ([web/LICENSE](web/LICENSE)) |
@@ -59,11 +60,13 @@ review. See [NOTICE](NOTICE).
 
 ## Status
 
-Early alpha. The record → classify → replay → generate-test → CI-gate loop works
-end to end. Known limits: streaming responses are recorded as a placeholder
-(not assembled) and it is Python only. Recorded automatically: Anthropic, OpenAI
-(and compatible servers such as NIM), LiteLLM, LangChain/LangGraph tools, CrewAI
-tools, plus Claude Code sessions via hooks; see QUICKSTART for the exact coverage.
+Early alpha. The Python record → classify → replay → generate-test → CI-gate
+loop works end to end. The TypeScript SDK currently records Anthropic and OpenAI
+spans; Replay and test generation remain out of scope. Streaming responses are
+recorded as a placeholder (not assembled). Recorded automatically by the Python
+SDK: Anthropic, OpenAI (and compatible servers such as NIM), LiteLLM,
+LangChain/LangGraph tools, CrewAI tools, plus Claude Code sessions via hooks;
+see QUICKSTART for the exact coverage.
 
 ## Contributing
 

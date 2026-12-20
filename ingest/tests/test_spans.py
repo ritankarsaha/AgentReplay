@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Optional
 
 import pytest
@@ -11,6 +12,10 @@ from pydantic import ValidationError
 from app.schemas import SpanIn
 
 from .conftest import OTHER_API_KEY, TEST_API_KEY, TEST_PROJECT_ID, auth_headers
+
+TYPESCRIPT_CONFORMANCE_FIXTURE = (
+    Path(__file__).parents[2] / "spec" / "fixtures" / "typescript-span-batch.json"
+)
 
 
 def _span(
@@ -50,6 +55,34 @@ async def test_ingest_spans_accepted(client):
     )
     assert resp.status_code == 202
     assert resp.json() == {"accepted": 1}
+
+
+async def test_ingest_accepts_typescript_conformance_fixture(client):
+    payload = json.loads(TYPESCRIPT_CONFORMANCE_FIXTURE.read_text())
+    span = payload["spans"][0]
+    span["id"] = str(uuid.uuid4())
+    span["run_id"] = f"typescript-{uuid.uuid4()}"
+
+    resp = await client.post("/v1/spans", json=payload, headers=auth_headers())
+    assert resp.status_code == 202
+    assert resp.json() == {"accepted": 1}
+
+    run = await client.get(f"/v1/runs/{span['run_id']}", headers=auth_headers())
+    assert run.status_code == 200
+    recorded = run.json()["spans"][0]
+    assert recorded["id"] == span["id"]
+    assert recorded["type"] == span["type"]
+    assert recorded["name"] == span["name"]
+    assert recorded["input"] == span["input"]
+    assert recorded["output"] == span["output"]
+    assert recorded["error"] == span["error"]
+    recorded_at = datetime.fromisoformat(recorded["started_at"]).replace(tzinfo=None)
+    expected_at = datetime.fromisoformat(span["started_at"].replace("Z", "+00:00")).replace(
+        tzinfo=None
+    )
+    assert recorded_at == expected_at
+    assert recorded["duration_ms"] == span["duration_ms"]
+    assert recorded["fingerprint"] == span["fingerprint"]
 
 
 async def test_ingest_empty_batch_accepted(client):

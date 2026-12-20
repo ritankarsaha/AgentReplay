@@ -106,6 +106,28 @@ jobs:
       - run: pytest tests -q
         working-directory: ingest
 
+  typescript-sdk:
+    name: TypeScript SDK
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: sdks/typescript
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sdks/typescript/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
   demo:
     name: Demo, cold start from the recording
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -153,7 +175,7 @@ jobs:
   ci-ok:
     name: CI passed
     if: always()
-    needs: [sdk, package, frameworks, ingest, demo, web]
+    needs: [sdk, package, frameworks, ingest, typescript-sdk, demo, web]
     runs-on: ubuntu-24.04
     steps:
       - run: |
