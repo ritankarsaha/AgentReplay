@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 import agentreplay
@@ -180,3 +182,59 @@ def test_tuple_return_value_recorded_as_typed_tag():
     # Recorded span data is the typed-tagged JSON shape, not a plain list --
     # this is the wire format that lets replay reconstruct the tuple.
     assert span.output == {"__agentreplay_type__": "tuple", "value": [1, 2]}
+
+
+async def test_cancelled_async_tool_clears_active_parent_and_reraises():
+    started = asyncio.Event()
+
+    @agentreplay.tool
+    async def slow_tool():
+        started.set()
+        await asyncio.sleep(10)
+
+    agentreplay.init(api_key="key", project_id="proj")
+
+    task = asyncio.create_task(slow_tool())
+    await started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert _state.peek_parent_span_id() is None
+
+    cp_id = agentreplay.checkpoint("after_cancel", state={"ok": True})
+    spans = agentreplay.get_recorded_spans()
+    assert [s for s in spans if s.type == "tool"] == []
+    assert len(spans) == 1
+    assert spans[0].id == cp_id
+    assert spans[0].parent_id is None
+
+
+async def test_cancelled_async_tool_preserves_enclosing_parent_span():
+    started = asyncio.Event()
+
+    @agentreplay.tool
+    async def slow_tool():
+        started.set()
+        await asyncio.sleep(10)
+
+    agentreplay.init(api_key="key", project_id="proj")
+    _state.push_parent_span_id("outer-node")
+    try:
+        task = asyncio.create_task(slow_tool())
+        await started.wait()
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert _state.peek_parent_span_id() == "outer-node"
+
+        cp_id = agentreplay.checkpoint("after_cancel_nested")
+        spans = agentreplay.get_recorded_spans()
+        assert len(spans) == 1
+        assert spans[0].id == cp_id
+        assert spans[0].parent_id == "outer-node"
+    finally:
+        _state.pop_parent_span_id("outer-node")
