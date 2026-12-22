@@ -1,0 +1,43 @@
+name: Gate Action Self-Test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "action.yml"
+      - ".github/actions/agentreplay-gate/**"
+      - ".github/workflows/gate-selftest.yml"
+      - "agentreplay/regression/**"
+  pull_request:
+    paths:
+      - "action.yml"
+      - ".github/actions/agentreplay-gate/**"
+      - ".github/workflows/gate-selftest.yml"
+      - "agentreplay/regression/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selftest-fork-skip:
+    name: Self-test (empty api-key skips safely)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - id: gate
+        uses: ./
+        with:
+          api-key: ""
+          post-comment: "false"
+          install-source: "."
+
+      - name: Assert skipped verdict
+        run: |
+          if [ "${{ steps.gate.outputs.verdict }}" != "skipped" ]; then
+            echo "Expected verdict=skipped, got '${{ steps.gate.outputs.verdict }}'"
+            exit 1
+          fi
