@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, UniqueConstraint, func, true as sa_true
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, UniqueConstraint, false as sa_false, func, true as sa_true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.types import JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -348,6 +348,62 @@ class Blob(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
     )
+
+
+class BillingAccount(Base):
+    """Subscription and seat state per account owner (hosted mode only)."""
+
+    __tablename__ = "billing_accounts"
+
+    owner_email: Mapped[str] = mapped_column(String, primary_key=True)
+    plan: Mapped[str] = mapped_column(String, nullable=False, default="free", server_default="free")
+    # active | trialing | past_due | canceled | unpaid
+    status: Mapped[str] = mapped_column(String, nullable=False, default="active", server_default="active")
+    stripe_customer_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, unique=True, index=True)
+    stripe_subscription_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, unique=True, index=True)
+    stripe_subscription_item_seat_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    stripe_subscription_item_usage_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    seat_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    current_period_start: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    current_period_end: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancel_at_period_end: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=sa_false()
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class ProjectMonthlyUsage(Base):
+    """Authoritative monthly usage meter per project (shared across all instances)."""
+
+    __tablename__ = "project_monthly_usage"
+
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    period_month: Mapped[str] = mapped_column(String(7), primary_key=True)
+    span_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    llm_span_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    server_llm_calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    billed_span_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    billed_llm_calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    soft_warned_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class BillingEvent(Base):
+    """Processed Stripe webhook event ids for idempotent webhook handling."""
+
+    __tablename__ = "billing_events"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    event_type: Mapped[str] = mapped_column(String, nullable=False)
+    owner_email: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    processed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 # Composite keyset-pagination indexes matching each list endpoint's stable ORDER BY.

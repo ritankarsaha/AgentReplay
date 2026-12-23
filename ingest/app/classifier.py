@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from . import crud
 from .config import Settings
 from .mast import MAST_CATEGORY_KEYS, render_taxonomy_for_prompt
+from .metering import QuotaExceededError, check_and_consume_llm_quota
 from .models import Run, SpanModel
 
 CLASSIFY_TOOL_NAME = "classify_failure"
@@ -272,6 +273,7 @@ async def classify_run_async(
     settings: Settings,
     *,
     classify_fn: Callable[[str, Settings], ClassificationResult] = classify_trace,
+    raise_on_quota: bool = False,
 ) -> None:
     """Classify one run and persist the result. Idempotent and safe to call repeatedly.
 
@@ -286,6 +288,24 @@ async def classify_run_async(
     """
     run = await crud.get_run_with_spans_by_id(session, run_id=run_id)
     if run is None or run.status not in CLASSIFIABLE_STATUSES or run.classification_status == "done":
+        return
+
+    if classify_fn is classify_trace and not settings.classifier_configured:
+        classify_trace("", settings)  # raises ClassifierNotConfigured cleanly without metering
+
+    try:
+        await check_and_consume_llm_quota(session, project_id=run.project_id, settings=settings)
+    except QuotaExceededError as exc:
+        if raise_on_quota:
+            raise
+        run.classification_status = "error"
+        run.diagnosis = {
+            "error": exc.detail,
+            "quota_exceeded": True,
+            "backend": settings.classifier_backend,
+            "attempted_at": datetime.now(timezone.utc).isoformat(),
+        }
+        await session.commit()
         return
 
     trace_summary = build_trace_summary(run, run.spans)

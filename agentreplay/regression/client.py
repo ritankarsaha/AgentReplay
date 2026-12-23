@@ -7,6 +7,7 @@ from typing import List, Optional
 
 import httpx
 
+from ..exceptions import parse_quota_exceeded_response
 from ..replay.exceptions import TraceFetchError
 from .runner import CaseRunResult, RegressionCase
 
@@ -62,6 +63,11 @@ def fetch_active_cases(
 
             if response.status_code == 401:
                 raise TraceFetchError("regression-cases", "401 Unauthorized — check the API key")
+            if response.status_code == 402:
+                raise TraceFetchError(
+                    "regression-cases",
+                    f"402 Plan quota exceeded — {parse_quota_exceeded_response(response)}",
+                )
             if response.status_code >= 400:
                 raise TraceFetchError(
                     "regression-cases",

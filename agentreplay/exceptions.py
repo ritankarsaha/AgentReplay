@@ -98,3 +98,52 @@ class ScopeViolation(AgentReplayError):
         self.reason = reason
         self.decision = decision or {}
         super().__init__(f"ScopeViolation on '{tool}' [{rule}]: {reason}")
+
+
+class QuotaWarning(UserWarning):
+    """Emitted when a hosted project approaches its monthly plan limit."""
+
+
+class QuotaExceededError(AgentReplayError):
+    """Raised when the ingest API enforces a hard plan quota (HTTP 402)."""
+
+    def __init__(
+        self,
+        detail: str,
+        *,
+        metric: Optional[str] = None,
+        plan: Optional[str] = None,
+        used: Optional[int] = None,
+        limit: Optional[int] = None,
+        period: Optional[str] = None,
+        upgrade_url: Optional[str] = None,
+    ) -> None:
+        self.detail = detail
+        self.metric = metric
+        self.plan = plan
+        self.used = used
+        self.limit = limit
+        self.period = period
+        self.upgrade_url = upgrade_url
+        super().__init__(detail)
+
+
+def parse_quota_exceeded_response(response) -> QuotaExceededError:
+    """Build a structured `QuotaExceededError` from an HTTP 402 `httpx.Response`."""
+    payload: dict = {}
+    try:
+        parsed = response.json()
+        if isinstance(parsed, dict):
+            payload = parsed
+    except ValueError:
+        pass
+    detail = str(payload.get("detail") or response.text[:300] or "Plan quota exceeded")
+    return QuotaExceededError(
+        detail,
+        metric=payload.get("metric"),
+        plan=payload.get("plan"),
+        used=payload.get("used"),
+        limit=payload.get("limit"),
+        period=payload.get("period"),
+        upgrade_url=payload.get("upgrade_url"),
+    )

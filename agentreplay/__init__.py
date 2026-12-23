@@ -9,7 +9,13 @@ from . import _state, nondeterminism, patching
 from .checkpoint import checkpoint
 from .collector import get_collector
 from .config import DEFAULT_ENDPOINT, Config, RedactFn
-from .exceptions import AgentReplayError, ConfigurationError, ScopeViolation
+from .exceptions import (
+    AgentReplayError,
+    ConfigurationError,
+    QuotaExceededError,
+    QuotaWarning,
+    ScopeViolation,
+)
 from .exporter import (
     DEFAULT_FLUSH_INTERVAL,
     DEFAULT_MAX_BATCH_SIZE,
@@ -53,7 +59,11 @@ __all__ = [
     "track",
     "AgentReplayError",
     "ConfigurationError",
+    "QuotaExceededError",
+    "QuotaWarning",
     "ScopeViolation",
+    "get_quota_warning",
+    "get_quota_error",
     "GuardDecision",
     "set_tool_guard",
     "get_tool_guard",
@@ -109,6 +119,7 @@ def init(
     framework: Optional[str] = None,
     capture_nondeterminism: Optional[bool] = None,
     run_window: Optional[str] = None,
+    raise_on_quota_exceeded: bool = False,
 ) -> Config:
     """Initialize the AgentReplay SDK.
 
@@ -204,7 +215,10 @@ def init(
 
     if config.enabled:
         exporter = BackgroundExporter(
-            config, flush_interval=flush_interval, max_batch_size=max_batch_size
+            config,
+            flush_interval=flush_interval,
+            max_batch_size=max_batch_size,
+            raise_on_quota_exceeded=raise_on_quota_exceeded,
         )
         exporter.start()
         _state.set_exporter(exporter)
@@ -237,6 +251,18 @@ def flush() -> None:
     exporter = _state.get_exporter()
     if exporter is not None:
         exporter.flush()
+
+
+def get_quota_warning() -> Optional[str]:
+    """Return the latest soft quota warning received from the ingest API, if any."""
+    exporter = _state.get_exporter()
+    return exporter.last_quota_warning if exporter is not None else None
+
+
+def get_quota_error() -> Optional[QuotaExceededError]:
+    """Return the latest hard quota error (HTTP 402) seen by the exporter, if any."""
+    exporter = _state.get_exporter()
+    return exporter.last_quota_error if exporter is not None else None
 
 
 def shutdown() -> None:

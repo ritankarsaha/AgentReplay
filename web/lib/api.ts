@@ -233,7 +233,7 @@ export async function ingestWrite<T>(
   path: string,
   scope: ViewerScope | null,
   body?: unknown,
-  method: "POST" | "DELETE" | "PATCH" = "POST"
+  method: "POST" | "PUT" | "DELETE" | "PATCH" = "POST"
 ): Promise<T> {
   const { baseUrl, serviceToken } = getConfig();
   const headers = scope
@@ -253,6 +253,10 @@ export async function ingestWrite<T>(
       (parsed && typeof parsed === "object" && "detail" in parsed && String(parsed.detail)) ||
       `ingest ${path} -> ${res.status}`;
     throw new IngestApiError(res.status, detail);
+  }
+
+  if (res.status === 204) {
+    return undefined as T;
   }
 
   return (await res.json()) as T;
@@ -484,4 +488,132 @@ export function postLoginEvent(event: {
   provider: string;
 }): Promise<LoginEventOut> {
   return ingestWrite<LoginEventOut>("/v1/auth-events", null, event);
+}
+
+export interface QuotaMetricOut {
+  used: number;
+  limit: number | null;
+  remaining: number | null;
+  pct: number;
+  warning: string | null;
+  exceeded: boolean;
+  overage: number;
+  billed: number;
+}
+
+export interface UsageSummaryOut {
+  project_id: string;
+  period_month: string;
+  deployment_mode: "hosted" | "self_hosted";
+  metered: boolean;
+  plan: string;
+  plan_name: string;
+  billing_status: string;
+  spans: QuotaMetricOut;
+  llm_spans: number;
+  llm_calls: QuotaMetricOut;
+  projects: QuotaMetricOut;
+  seats: QuotaMetricOut;
+  soft_warning: string | null;
+  upgrade_url: string | null;
+}
+
+export interface PlanOut {
+  id: string;
+  name: string;
+  monthly_spans: number | null;
+  monthly_llm_calls: number | null;
+  max_projects: number | null;
+  max_seats: number | null;
+  price_per_seat_usd: number;
+  overage_price_per_1k_spans_usd: number | null;
+  allow_overage: boolean;
+  description: string;
+}
+
+export interface PlanCatalogOut {
+  hosted: boolean;
+  deployment_mode: "hosted" | "self_hosted";
+  plans: PlanOut[];
+}
+
+export interface ProjectUsageRowOut {
+  project_id: string;
+  project_name: string;
+  period_month: string;
+  span_count: number;
+  llm_span_count: number;
+  server_llm_calls: number;
+  billed_span_count: number;
+  billable_span_target: number;
+  billed_llm_calls: number;
+  billable_llm_target: number;
+}
+
+export interface BillingAccountOut {
+  hosted: boolean;
+  deployment_mode: "hosted" | "self_hosted";
+  stripe_configured: boolean;
+  portal_available: boolean;
+  owner_email: string;
+  plan: string;
+  plan_name: string;
+  status: string;
+  seat_count: number;
+  project_count: number;
+  max_projects: number | null;
+  max_seats: number | null;
+  monthly_spans_limit: number | null;
+  monthly_llm_calls_limit: number | null;
+  allow_overage: boolean;
+  current_period_start: string | null;
+  current_period_end: string | null;
+  cancel_at_period_end: boolean;
+  period_month: string;
+  projects_usage: ProjectUsageRowOut[];
+}
+
+export interface CheckoutOut {
+  session_id: string;
+  url: string;
+}
+
+export interface PortalOut {
+  url: string;
+}
+
+export interface SyncUsageOut {
+  period_month: string;
+  synced_spans: number;
+  synced_llm_calls: number;
+  projects_synced: number;
+}
+
+export function getUsageSummary(scope: ViewerScope, period?: string): Promise<UsageSummaryOut> {
+  const qs = period ? `?period=${encodeURIComponent(period)}` : "";
+  return ingestFetch<UsageSummaryOut>(`/v1/usage/summary${qs}`, scope);
+}
+
+export async function getBillingPlans(): Promise<PlanCatalogOut> {
+  return ingestFetchPublic<PlanCatalogOut>("/v1/billing/plans");
+}
+
+export function getBillingAccount(email: string): Promise<BillingAccountOut> {
+  return ingestFetch<BillingAccountOut>("/v1/billing/account", { email });
+}
+
+export function createBillingCheckout(
+  email: string,
+  plan: "pro" | "enterprise",
+  urls?: { success_url?: string; cancel_url?: string }
+): Promise<CheckoutOut> {
+  return ingestWrite<CheckoutOut>("/v1/billing/checkout", { email }, { plan, ...urls });
+}
+
+export function createBillingPortal(email: string, return_url?: string): Promise<PortalOut> {
+  return ingestWrite<PortalOut>("/v1/billing/portal", { email }, { return_url });
+}
+
+export function syncBillingUsage(email: string): Promise<SyncUsageOut> {
+  return ingestWrite<SyncUsageOut>("/v1/billing/sync", { email });
 }

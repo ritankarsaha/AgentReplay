@@ -1,11 +1,15 @@
+import Link from "next/link";
+
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CopyButton } from "@/components/copy-button";
 import { CreateProjectForm, RotateKeyForm } from "@/components/project-forms";
 import { RelativeTime } from "@/components/relative-time";
+import { getBillingAccount } from "@/lib/api";
 import { getViewerContext } from "@/lib/viewer";
 
 export default async function ProjectsPage() {
-  const { projects, active } = await getViewerContext();
+  const { email, projects, active } = await getViewerContext();
+  const billing = await getBillingAccount(email).catch(() => null);
   const endpoint = process.env.NEXT_PUBLIC_AGENTREPLAY_ENDPOINT;
 
   return (
@@ -24,6 +28,14 @@ export default async function ProjectsPage() {
       <Card>
         <CardHeader>
           <CardTitle>{projects.length === 0 ? "Name your agent" : "Register an agent"}</CardTitle>
+          {billing?.hosted && billing.max_projects !== null && (
+            <p className="text-xs text-muted-foreground">
+              Using {billing.project_count} of {billing.max_projects} project(s) on the {billing.plan_name} plan.{" "}
+              <Link href="/billing" className="underline hover:text-foreground">
+                Manage plan &amp; limits
+              </Link>
+            </p>
+          )}
         </CardHeader>
         <CardContent>
           <CreateProjectForm firstProject={projects.length === 0} />

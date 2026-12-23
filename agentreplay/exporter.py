@@ -5,13 +5,19 @@ import json
 import math
 import sys
 import threading
+import warnings
 from typing import List, Optional
 
 import httpx
 
 from .collector import SpanCollector, get_collector
 from .config import Config
-from .exceptions import ConfigurationError
+from .exceptions import (
+    ConfigurationError,
+    QuotaExceededError,
+    QuotaWarning,
+    parse_quota_exceeded_response,
+)
 from .span import Span
 
 DEFAULT_FLUSH_INTERVAL = 5.0  # seconds
@@ -68,6 +74,7 @@ class BackgroundExporter:
         flush_interval: float = DEFAULT_FLUSH_INTERVAL,
         max_batch_size: int = DEFAULT_MAX_BATCH_SIZE,
         client: Optional[httpx.Client] = None,
+        raise_on_quota_exceeded: bool = False,
     ) -> None:
         validate_exporter_config(flush_interval=flush_interval, max_batch_size=max_batch_size)
         self._config = config
@@ -75,9 +82,14 @@ class BackgroundExporter:
         self._flush_interval = flush_interval
         self._max_batch_size = max_batch_size
         self._client = client or _build_client(config)
+        self._raise_on_quota_exceeded = raise_on_quota_exceeded
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._warned_auth = False
+        self._warned_soft_quota = False
+        self._warned_quota = False
+        self.last_quota_warning: Optional[str] = None
+        self.last_quota_error: Optional[QuotaExceededError] = None
 
     def start(self) -> None:
         if self._thread is not None:
@@ -149,6 +161,19 @@ class BackgroundExporter:
                     "Content-Type": "application/json",
                 },
             )
+            if response.status_code == 402:
+                exc = parse_quota_exceeded_response(response)
+                self.last_quota_error = exc
+                if not self._warned_quota:
+                    self._warned_quota = True
+                    print(
+                        f"agentreplay: plan quota exceeded (402): {exc}",
+                        file=sys.stderr,
+                    )
+                if self._raise_on_quota_exceeded:
+                    raise exc
+                return
+
             if response.status_code >= 400:
                 print(
                     f"agentreplay: ingest returned {response.status_code} for "
@@ -162,6 +187,14 @@ class BackgroundExporter:
                         "or run `agentreplay doctor` to diagnose your setup.",
                         file=sys.stderr,
                     )
+            else:
+                quota_warning = response.headers.get("X-AgentReplay-Quota-Warning")
+                if quota_warning:
+                    self.last_quota_warning = quota_warning
+                    if not self._warned_soft_quota:
+                        self._warned_soft_quota = True
+                        print(f"agentreplay: warning: {quota_warning}", file=sys.stderr)
+                        warnings.warn(quota_warning, QuotaWarning, stacklevel=2)
         except httpx.HTTPError as exc:
             print(
                 f"agentreplay: failed to export {len(payload_spans)} span(s): {exc}",

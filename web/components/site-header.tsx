@@ -1,7 +1,7 @@
 import { cookies } from "next/headers";
 import Link from "next/link";
 import Image from "next/image";
-import { Bot, FolderKanban, LayoutDashboard, LogOut, Scale, ShieldAlert, Users } from "lucide-react";
+import { Bot, CreditCard, FolderKanban, LayoutDashboard, LogOut, Scale, ShieldAlert, Users } from "lucide-react";
 
 import { auth, signOut } from "@/auth";
 import { Logo, Wordmark } from "@/components/logo";
@@ -56,13 +56,22 @@ export async function SiteHeader() {
             </>
           )}
           {email && (
-            <Link
-              href="/projects"
-              className="flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
-            >
-              <FolderKanban className="size-3.5" />
-              API keys
-            </Link>
+            <>
+              <Link
+                href="/projects"
+                className="flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <FolderKanban className="size-3.5" />
+                API keys
+              </Link>
+              <Link
+                href="/billing"
+                className="flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <CreditCard className="size-3.5" />
+                Billing
+              </Link>
+            </>
           )}
           {isAdminEmail(email) && (
             <Link

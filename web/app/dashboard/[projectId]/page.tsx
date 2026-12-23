@@ -9,6 +9,7 @@ import { PaginatedRunsTable } from "@/components/paginated-runs-table";
 import { Quickstart } from "@/components/quickstart";
 import { RememberProject } from "@/components/remember-project";
 import { TimezoneSync } from "@/components/timezone-sync";
+import { UsageQuotaBanner } from "@/components/usage-quota-banner";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   TZ_COOKIE,
@@ -26,7 +27,7 @@ import {
   resolveDay,
   totals,
 } from "@/lib/activity";
-import { getActivityHours, getRunsPage } from "@/lib/api";
+import { getActivityHours, getRunsPage, getUsageSummary } from "@/lib/api";
 import { getViewerContext } from "@/lib/viewer";
 
 function Stat({ label, value, tone }: { label: string; value: number | string; tone?: "bad" }) {
@@ -71,9 +72,10 @@ export default async function AgentDashboardPage({
   }
   const weekStart = weekDays[0].startMs;
 
-  const [hours, runsPage] = await Promise.all([
+  const [hours, runsPage, usage] = await Promise.all([
     getActivityHours(scope, weekStart, day.endMs, offsetAt(weekStart, zone)),
     getRunsPage(scope, { limit: 50, includeTotal: true }),
+    getUsageSummary(scope).catch(() => null),
   ]);
 
   const dayHours = hoursInDay(day);
@@ -144,6 +146,8 @@ export default async function AgentDashboardPage({
           )}
         </div>
       </div>
+
+      {usage && <UsageQuotaBanner usage={usage} />}
 
       {!hasAnyData ? (
         <Quickstart projectName={project.name} keyPrefix={project.api_key_prefix} />

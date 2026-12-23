@@ -12,7 +12,6 @@ from ..db import get_db
 from ..deps import get_current_project
 from ..models import Project
 from ..pagination import mark_deprecated_list, parse_ts_cursor_or_400
-from ..security import rate_limiter
 from ..regression import (
     InvalidStatusTransition,
     apply_status_transition,
@@ -54,10 +53,6 @@ async def register_case(
     run = await crud.get_run_with_spans(db, project_id=project.id, run_id=body.run_id)
     if run is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
-    rate_limiter.check(
-        f"llm:{project.id}", limit=get_settings().llm_rate_limit_per_hour,
-        window_seconds=3600, label="LLM-backed requests",
-    )
 
     try:
         case = await create_case_from_run(
