@@ -31,34 +31,61 @@ def _case_from_dict(data: dict) -> RegressionCase:
 
 
 def fetch_active_cases(
-    *, endpoint: str, api_key: str, status: str = "active", timeout: float = 30.0
+    *,
+    endpoint: str,
+    api_key: str,
+    status: str = "active",
+    timeout: float = 30.0,
+    limit: Optional[int] = None,
 ) -> List[RegressionCase]:
     url = f"{endpoint.rstrip('/')}{CASES_PATH}"
     client = _build_client(timeout)
+    cases: List[RegressionCase] = []
+    cursor: Optional[str] = None
+    seen_cursors: set[str] = set()
     try:
-        response = client.get(
-            url,
-            params={"status": status},
-            headers={"Authorization": f"Bearer {api_key}"},
-        )
-    except httpx.RequestError as exc:
-        raise TraceFetchError("regression-cases", f"network error contacting {endpoint}: {exc}") from exc
+        while True:
+            params: dict = {"status": status, "envelope": "true"}
+            if limit is not None:
+                params["limit"] = limit
+            if cursor is not None:
+                params["cursor"] = cursor
+            try:
+                response = client.get(
+                    url,
+                    params=params,
+                    headers={"Authorization": f"Bearer {api_key}"},
+                )
+            except httpx.RequestError as exc:
+                raise TraceFetchError(
+                    "regression-cases", f"network error contacting {endpoint}: {exc}"
+                ) from exc
+
+            if response.status_code == 401:
+                raise TraceFetchError("regression-cases", "401 Unauthorized — check the API key")
+            if response.status_code == 402:
+                raise TraceFetchError(
+                    "regression-cases",
+                    f"402 Plan quota exceeded — {parse_quota_exceeded_response(response)}",
+                )
+            if response.status_code >= 400:
+                raise TraceFetchError(
+                    "regression-cases",
+                    f"ingest API returned {response.status_code}: {response.text[:200]}",
+                )
+
+            body = response.json()
+            raw_items = body["items"] if "items" in body else body.get("cases", [])
+            cases.extend(_case_from_dict(c) for c in raw_items)
+            next_cursor = body.get("next_cursor")
+            if not next_cursor or next_cursor in seen_cursors:
+                break
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
     finally:
         client.close()
 
-    if response.status_code == 401:
-        raise TraceFetchError("regression-cases", "401 Unauthorized — check the API key")
-    if response.status_code == 402:
-        raise TraceFetchError(
-            "regression-cases", f"402 Plan quota exceeded — {parse_quota_exceeded_response(response)}"
-        )
-    if response.status_code >= 400:
-        raise TraceFetchError(
-            "regression-cases", f"ingest API returned {response.status_code}: {response.text[:200]}"
-        )
-
-    body = response.json()
-    return [_case_from_dict(c) for c in body.get("cases", [])]
+    return cases
 
 
 def report_result(

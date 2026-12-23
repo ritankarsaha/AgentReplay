@@ -22,15 +22,17 @@ function Stat({ icon, label, value }: { icon: ReactNode; label: string; value: R
   );
 }
 
-export function RunStats({ spans }: { spans: SpanOut[] }) {
+export function RunStats({ spans, totalCount = null }: { spans: SpanOut[]; totalCount?: number | null }) {
   const bounds = computeTimeBounds(spans);
   const { total, errorCount, typeCounts } = computeRunStats(spans);
+  const spanDisplay =
+    totalCount !== null && totalCount > total ? `${total} / ${totalCount}` : total;
 
   return (
     <Card>
       <CardContent className="flex flex-wrap items-center gap-x-8 gap-y-3">
         <Stat icon={<Clock className="size-4" />} label="Total duration" value={formatDuration(bounds.totalMs)} />
-        <Stat icon={<Layers className="size-4" />} label="Spans" value={total} />
+        <Stat icon={<Layers className="size-4" />} label="Spans" value={spanDisplay} />
         <Stat
           icon={<AlertCircle className="size-4" />}
           label="Errors"

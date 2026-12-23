@@ -111,9 +111,29 @@ class ControlPlaneClient:
     def latest_trust(self, agent_id: str) -> Optional[dict]:
         return self._request("GET", f"/v1/agents/{agent_id}/trust", ok_404=True)
 
+    def _paginate(self, path: str, *, params: Optional[dict] = None) -> List[dict]:
+        """Follow opaque `next_cursor` pages until exhausted (accepts legacy bare-list responses too)."""
+        out: List[dict] = []
+        cursor: Optional[str] = None
+        seen_cursors: set[str] = set()
+        while True:
+            query = {**(params or {}), "envelope": "true"}
+            if cursor is not None:
+                query["cursor"] = cursor
+            data = self._request("GET", path, params=query)
+            if isinstance(data, list):
+                return data
+            out.extend(data.get("items", []))
+            next_cursor = data.get("next_cursor")
+            if not next_cursor or next_cursor in seen_cursors:
+                break
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        return out
+
     def list_incidents(self, agent_id: Optional[str] = None, status: Optional[str] = None) -> List[dict]:
         params = {k: v for k, v in (("agent_id", agent_id), ("status", status)) if v}
-        return self._request("GET", "/v1/incidents", params=params)
+        return self._paginate("/v1/incidents", params=params)
 
     def get_incident(self, incident_id: str) -> dict:
         return self._request("GET", f"/v1/incidents/{incident_id}")
@@ -138,7 +158,7 @@ class ControlPlaneClient:
         )
 
     def list_filings(self, incident_id: str) -> List[dict]:
-        return self._request("GET", f"/v1/incidents/{incident_id}/filings")
+        return self._paginate(f"/v1/incidents/{incident_id}/filings")
 
     def manifest_version(self, agent_id: str, version: int) -> Optional[dict]:
         data = self._request("GET", f"/v1/agents/{agent_id}/manifests/{version}", ok_404=True)
@@ -170,7 +190,7 @@ class ControlPlaneClient:
 
     def list_model_runs(self, source_run_id: Optional[str] = None) -> List[dict]:
         params = {"source_run_id": source_run_id} if source_run_id else {}
-        return self._request("GET", "/v1/model-runs", params=params)
+        return self._paginate("/v1/model-runs", params=params)
 
 
 def recompute_trust(

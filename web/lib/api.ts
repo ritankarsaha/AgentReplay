@@ -99,8 +99,32 @@ export interface RunDetailOut extends RunOut {
   spans: SpanOut[];
 }
 
-interface RunListOut {
-  runs: RunOut[];
+export interface PaginatedOut<T> {
+  items: T[];
+  next_cursor: string | null;
+  total_count: number | null;
+}
+
+export interface PaginationParams {
+  limit?: number;
+  cursor?: string | null;
+  includeTotal?: boolean;
+}
+
+export function buildPaginationQuery(
+  params: PaginationParams & Record<string, string | number | boolean | null | undefined>
+): URLSearchParams {
+  const q = new URLSearchParams({ envelope: "true" });
+  if (params.limit !== undefined) q.set("limit", String(params.limit));
+  if (params.cursor) q.set("cursor", params.cursor);
+  if (params.includeTotal) q.set("include_total", "true");
+  for (const [k, v] of Object.entries(params)) {
+    if (k === "limit" || k === "cursor" || k === "includeTotal") continue;
+    if (v !== undefined && v !== null && v !== "") {
+      q.set(k, String(v));
+    }
+  }
+  return q;
 }
 
 export interface LoginEventOut {
@@ -111,10 +135,6 @@ export interface LoginEventOut {
   image: string | null;
   provider: string;
   created_at: string;
-}
-
-interface LoginEventListOut {
-  events: LoginEventOut[];
 }
 
 class IngestConfigError extends Error {}
@@ -270,18 +290,40 @@ export function rotateProjectKey(email: string, projectId: string): Promise<Proj
   );
 }
 
-export async function getRuns(scope: ViewerScope, limit = 50): Promise<RunOut[]> {
-  const data = await ingestFetch<RunListOut>(`/v1/runs?limit=${limit}`, scope);
-  return data.runs;
+export async function getRunsPage(
+  scope: ViewerScope,
+  params: PaginationParams = {}
+): Promise<PaginatedOut<RunOut>> {
+  const q = buildPaginationQuery({ limit: params.limit ?? 50, cursor: params.cursor, includeTotal: params.includeTotal });
+  return ingestFetch<PaginatedOut<RunOut>>(`/v1/runs?${q}`, scope);
 }
 
-export async function getRun(scope: ViewerScope, runId: string): Promise<RunDetailOut | null> {
+export async function getRuns(scope: ViewerScope, limit = 50): Promise<RunOut[]> {
+  const page = await getRunsPage(scope, { limit });
+  return page.items;
+}
+
+export async function getRun(
+  scope: ViewerScope,
+  runId: string,
+  opts: { includeSpans?: boolean } = {}
+): Promise<RunDetailOut | null> {
+  const query = opts.includeSpans === false ? "?include_spans=false" : "";
   try {
-    return await ingestFetch<RunDetailOut>(`/v1/runs/${encodeURIComponent(runId)}`, scope);
+    return await ingestFetch<RunDetailOut>(`/v1/runs/${encodeURIComponent(runId)}${query}`, scope);
   } catch (err) {
     if (err instanceof NotFoundError) return null;
     throw err;
   }
+}
+
+export async function getRunSpansPage(
+  scope: ViewerScope,
+  runId: string,
+  params: PaginationParams = {}
+): Promise<PaginatedOut<SpanOut>> {
+  const q = buildPaginationQuery({ limit: params.limit ?? 200, cursor: params.cursor, includeTotal: params.includeTotal });
+  return ingestFetch<PaginatedOut<SpanOut>>(`/v1/runs/${encodeURIComponent(runId)}/spans?${q}`, scope);
 }
 
 export function postGenerateTest(
@@ -413,16 +455,24 @@ export function getActivityWindow(scope: ViewerScope, startMs: number, endMs: nu
   return ingestFetch<WindowOut>(`/v1/activity/window?${q}`, scope);
 }
 
-export async function getLoginEvents(limit = 50): Promise<LoginEventOut[]> {
+export async function getLoginEventsPage(
+  params: PaginationParams = {}
+): Promise<PaginatedOut<LoginEventOut>> {
   const { baseUrl, serviceToken } = getConfig();
-  const res = await fetch(`${baseUrl}/v1/auth-events?limit=${limit}`, {
+  const q = buildPaginationQuery({ limit: params.limit ?? 50, cursor: params.cursor, includeTotal: params.includeTotal });
+  const res = await fetch(`${baseUrl}/v1/auth-events?${q}`, {
     headers: { Authorization: `Bearer ${serviceToken}`, Accept: "application/json" },
     cache: "no-store",
   });
   if (!res.ok) {
     throw new Error(`ingest /v1/auth-events -> ${res.status}: ${await res.text()}`);
   }
-  return ((await res.json()) as LoginEventListOut).events;
+  return (await res.json()) as PaginatedOut<LoginEventOut>;
+}
+
+export async function getLoginEvents(limit = 50): Promise<LoginEventOut[]> {
+  const page = await getLoginEventsPage({ limit });
+  return page.items;
 }
 
 /**

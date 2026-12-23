@@ -10,9 +10,10 @@ const STATUS_META: Record<RunStatus, { label: string; icon: typeof CheckCircle2;
   halted: { label: "Halted", icon: OctagonX, colorVar: "var(--status-failure)" },
 };
 
-export function RunsOverview({ runs }: { runs: RunOut[] }) {
+export function RunsOverview({ runs, totalCount = null }: { runs: RunOut[]; totalCount?: number | null }) {
   const counts: Record<RunStatus, number> = { ok: 0, failure: 0, divergence: 0, halted: 0 };
   for (const run of runs) counts[run.status] += 1;
+  const isPartial = totalCount !== null && totalCount > runs.length;
 
   return (
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
@@ -20,9 +21,11 @@ export function RunsOverview({ runs }: { runs: RunOut[] }) {
         <CardContent className="flex flex-col gap-1">
           <span className="flex items-center gap-1.5 font-mono text-2xl font-semibold text-foreground">
             <Layers className="size-4 text-muted-foreground" />
-            {runs.length}
+            {totalCount ?? runs.length}
           </span>
-          <span className="text-xs text-muted-foreground">Total runs</span>
+          <span className="text-xs text-muted-foreground">
+            {isPartial ? `Total runs (${runs.length} loaded)` : "Total runs"}
+          </span>
         </CardContent>
       </Card>
       {(Object.keys(STATUS_META) as RunStatus[]).map((status) => {

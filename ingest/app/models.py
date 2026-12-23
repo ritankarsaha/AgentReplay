@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, LargeBinary, String, UniqueConstraint, false as sa_false, func, true as sa_true
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, UniqueConstraint, false as sa_false, func, true as sa_true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.types import JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -28,7 +28,9 @@ class Project(Base):
     api_key_hash: Mapped[str] = mapped_column(String, nullable=False, unique=True, index=True)
     api_key_prefix: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     owner_email: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
+    )
 
 
 class ProjectMember(Base):
@@ -44,7 +46,9 @@ class ProjectMember(Base):
     email: Mapped[str] = mapped_column(String, primary_key=True, index=True)
     # admin | viewer
     role: Mapped[str] = mapped_column(String, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
+    )
 
 
 class Run(Base):
@@ -81,7 +85,9 @@ class Run(Base):
     )
     diagnosis: Mapped[Optional[dict]] = mapped_column(JSONVariant, nullable=True)
 
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
+    )
 
     spans: Mapped[list["SpanModel"]] = relationship(
         back_populates="run", cascade="all, delete-orphan", passive_deletes=True
@@ -105,7 +111,9 @@ class SpanModel(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     duration_ms: Mapped[float] = mapped_column(Float, nullable=False)
     fingerprint: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
+    )
 
     run: Mapped["Run"] = relationship(back_populates="spans")
 
@@ -152,7 +160,9 @@ class RegressionCase(Base):
         "metadata", JSONVariant, nullable=False, default=dict, server_default="{}"
     )
 
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
@@ -185,7 +195,9 @@ class TestResult(Base):
     verdict: Mapped[str] = mapped_column(String, nullable=False)
     details: Mapped[list] = mapped_column(JSONVariant, nullable=False, default=list)
     judged_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
+    )
 
     case: Mapped["RegressionCase"] = relationship(back_populates="test_results")
 
@@ -208,7 +220,7 @@ class LoginEvent(Base):
     image: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     provider: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), index=True
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), index=True
     )
 
 class Agent(Base):
@@ -221,7 +233,9 @@ class Agent(Base):
     public_key: Mapped[str] = mapped_column(String, nullable=False)
     # active | suspended | revoked
     status: Mapped[str] = mapped_column(String, nullable=False, default="active", server_default="active")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
+    )
 
 
 class ScopeManifest(Base):
@@ -286,7 +300,9 @@ class Incident(Base):
     status: Mapped[str] = mapped_column(String, nullable=False, default="open", server_default="open")
     details: Mapped[dict] = mapped_column(JSONVariant, nullable=False, default=dict, server_default="{}")
     share_token: Mapped[Optional[str]] = mapped_column(String, nullable=True, unique=True, index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
+    )
 
 
 class Filing(Base):
@@ -300,7 +316,9 @@ class Filing(Base):
     packet: Mapped[dict] = mapped_column(JSONVariant, nullable=False)
     trace_hash: Mapped[str] = mapped_column(String, nullable=False)
     simulated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=sa_true())
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
+    )
 
 
 class ModelRun(Base):
@@ -314,7 +332,9 @@ class ModelRun(Base):
     output: Mapped[Optional[Any]] = mapped_column(JSONVariant, nullable=True)
     verdict: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     cost_usd: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
+    )
 
 
 class Blob(Base):
@@ -325,7 +345,9 @@ class Blob(Base):
     mime: Mapped[str] = mapped_column(String, nullable=False)
     size: Mapped[int] = mapped_column(Integer, nullable=False)
     data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
+    )
 
 
 class BillingAccount(Base):
@@ -382,3 +404,61 @@ class BillingEvent(Base):
     event_type: Mapped[str] = mapped_column(String, nullable=False)
     owner_email: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     processed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# Composite keyset-pagination indexes matching each list endpoint's stable ORDER BY.
+Index("ix_runs_project_started_id", Run.project_id, Run.started_at.desc(), Run.id.desc())
+Index("ix_spans_run_started_id", SpanModel.run_id, SpanModel.started_at.asc(), SpanModel.id.asc())
+Index(
+    "ix_regression_cases_project_created_id",
+    RegressionCase.project_id,
+    RegressionCase.created_at.desc(),
+    RegressionCase.id.desc(),
+)
+Index(
+    "ix_regression_cases_project_status_created_id",
+    RegressionCase.project_id,
+    RegressionCase.status,
+    RegressionCase.created_at.desc(),
+    RegressionCase.id.desc(),
+)
+Index(
+    "ix_test_results_case_created_id",
+    TestResult.case_id,
+    TestResult.created_at.desc(),
+    TestResult.id.desc(),
+)
+Index("ix_login_events_created_id", LoginEvent.created_at.desc(), LoginEvent.id.desc())
+Index(
+    "ix_trust_scores_agent_computed_id",
+    TrustScore.agent_id,
+    TrustScore.computed_at.desc(),
+    TrustScore.id.desc(),
+)
+Index(
+    "ix_incidents_project_created_id",
+    Incident.project_id,
+    Incident.created_at.desc(),
+    Incident.id.desc(),
+)
+Index(
+    "ix_incidents_project_status_created_id",
+    Incident.project_id,
+    Incident.status,
+    Incident.created_at.desc(),
+    Incident.id.desc(),
+)
+Index("ix_filings_incident_type_id", Filing.incident_id, Filing.type.asc(), Filing.id.asc())
+Index(
+    "ix_model_runs_project_created_id",
+    ModelRun.project_id,
+    ModelRun.created_at.desc(),
+    ModelRun.id.desc(),
+)
+Index(
+    "ix_model_runs_project_source_created_id",
+    ModelRun.project_id,
+    ModelRun.source_run_id,
+    ModelRun.created_at.desc(),
+    ModelRun.id.desc(),
+)

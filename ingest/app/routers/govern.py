@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +15,14 @@ from ..config import Settings, get_settings
 from ..db import get_db
 from ..deps import get_current_project
 from ..manifests import agent_id_for, verify_manifest_signature
+from ..pagination import (
+    encode_str_cursor,
+    encode_ts_cursor,
+    mark_deprecated_list,
+    parse_str_cursor_or_400,
+    parse_ts_cursor_or_400,
+)
+from ..schemas import PaginatedOut
 from ..models import (
     AccessToken,
     Agent,
@@ -360,24 +368,46 @@ async def revoke_manifest(
     return _manifest_out(row)
 
 
-@router.get("/v1/incidents", response_model=List[IncidentOut])
+@router.get("/v1/incidents", response_model=Union[PaginatedOut[IncidentOut], List[IncidentOut]])
 async def list_incidents(
+    response: Response,
     agent_id: Optional[str] = None,
     run_id: Optional[str] = None,
     incident_status: Optional[str] = Query(default=None, alias="status"),
     limit: int = Query(default=50, ge=1, le=200),
+    cursor: Optional[str] = Query(default=None),
+    envelope: bool = Query(default=False),
+    include_total: bool = Query(default=False),
     project: Project = Depends(get_current_project),
     db: AsyncSession = Depends(get_db),
-) -> List[IncidentOut]:
-    stmt = select(Incident).where(Incident.project_id == project.id)
+) -> Union[PaginatedOut[IncidentOut], List[IncidentOut]]:
+    filters: List[Any] = [Incident.project_id == project.id]
     if agent_id:
-        stmt = stmt.where(Incident.agent_id == agent_id)
+        filters.append(Incident.agent_id == agent_id)
     if run_id:
-        stmt = stmt.where(Incident.run_id == run_id)
+        filters.append(Incident.run_id == run_id)
     if incident_status:
-        stmt = stmt.where(Incident.status == incident_status)
-    rows = (await db.execute(stmt.order_by(Incident.created_at.desc()).limit(limit))).scalars()
-    return [IncidentOut.model_validate(r, from_attributes=True) for r in rows]
+        filters.append(Incident.status == incident_status)
+
+    cursor_key = parse_ts_cursor_or_400(cursor, "incidents")
+    use_envelope = cursor is not None or envelope
+    rows, next_cursor, total_count = await crud.fetch_keyset_page(
+        db,
+        Incident,
+        filters=filters,
+        sort_col=Incident.created_at,
+        id_col=Incident.id,
+        descending=True,
+        limit=limit,
+        cursor_key=cursor_key,
+        encode_fn=lambda r: encode_ts_cursor("incidents", r.created_at, r.id),
+        include_total=include_total and use_envelope,
+    )
+    items = [IncidentOut.model_validate(r, from_attributes=True) for r in rows]
+    if use_envelope:
+        return PaginatedOut[IncidentOut](items=items, next_cursor=next_cursor, total_count=total_count)
+    mark_deprecated_list(response, "/v1/incidents")
+    return items
 
 
 async def _incident_or_404(db: AsyncSession, project: Project, incident_id: str) -> Incident:
@@ -463,15 +493,40 @@ async def put_filing(
     return FilingOut.model_validate(filing, from_attributes=True)
 
 
-@router.get("/v1/incidents/{incident_id}/filings", response_model=List[FilingOut])
+@router.get(
+    "/v1/incidents/{incident_id}/filings",
+    response_model=Union[PaginatedOut[FilingOut], List[FilingOut]],
+)
 async def list_filings(
-    incident_id: str, project: Project = Depends(get_current_project), db: AsyncSession = Depends(get_db)
-) -> List[FilingOut]:
+    incident_id: str,
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=200),
+    cursor: Optional[str] = Query(default=None),
+    envelope: bool = Query(default=False),
+    include_total: bool = Query(default=False),
+    project: Project = Depends(get_current_project),
+    db: AsyncSession = Depends(get_db),
+) -> Union[PaginatedOut[FilingOut], List[FilingOut]]:
     await _incident_or_404(db, project, incident_id)
-    rows = (
-        await db.execute(select(Filing).where(Filing.incident_id == incident_id).order_by(Filing.type))
-    ).scalars()
-    return [FilingOut.model_validate(r, from_attributes=True) for r in rows]
+    cursor_key = parse_str_cursor_or_400(cursor, "filings")
+    use_envelope = cursor is not None or envelope
+    rows, next_cursor, total_count = await crud.fetch_keyset_page(
+        db,
+        Filing,
+        filters=[Filing.incident_id == incident_id],
+        sort_col=Filing.type,
+        id_col=Filing.id,
+        descending=False,
+        limit=limit,
+        cursor_key=cursor_key,
+        encode_fn=lambda r: encode_str_cursor("filings", r.type, r.id),
+        include_total=include_total and use_envelope,
+    )
+    items = [FilingOut.model_validate(r, from_attributes=True) for r in rows]
+    if use_envelope:
+        return PaginatedOut[FilingOut](items=items, next_cursor=next_cursor, total_count=total_count)
+    mark_deprecated_list(response, f"/v1/incidents/{incident_id}/filings")
+    return items
 
 
 @router.post("/v1/model-runs", response_model=List[ModelRunOut], status_code=status.HTTP_201_CREATED)
@@ -492,18 +547,39 @@ async def record_model_runs(
     return [ModelRunOut.model_validate(r, from_attributes=True) for r in rows]
 
 
-@router.get("/v1/model-runs", response_model=List[ModelRunOut])
+@router.get("/v1/model-runs", response_model=Union[PaginatedOut[ModelRunOut], List[ModelRunOut]])
 async def list_model_runs(
+    response: Response,
     source_run_id: Optional[str] = None,
     limit: int = Query(default=500, ge=1, le=2000),
+    cursor: Optional[str] = Query(default=None),
+    envelope: bool = Query(default=False),
+    include_total: bool = Query(default=False),
     project: Project = Depends(get_current_project),
     db: AsyncSession = Depends(get_db),
-) -> List[ModelRunOut]:
-    stmt = select(ModelRun).where(ModelRun.project_id == project.id)
+) -> Union[PaginatedOut[ModelRunOut], List[ModelRunOut]]:
+    filters: List[Any] = [ModelRun.project_id == project.id]
     if source_run_id:
-        stmt = stmt.where(ModelRun.source_run_id == source_run_id)
-    rows = (await db.execute(stmt.order_by(ModelRun.created_at.desc()).limit(limit))).scalars()
-    return [ModelRunOut.model_validate(r, from_attributes=True) for r in rows]
+        filters.append(ModelRun.source_run_id == source_run_id)
+    cursor_key = parse_ts_cursor_or_400(cursor, "model_runs")
+    use_envelope = cursor is not None or envelope
+    rows, next_cursor, total_count = await crud.fetch_keyset_page(
+        db,
+        ModelRun,
+        filters=filters,
+        sort_col=ModelRun.created_at,
+        id_col=ModelRun.id,
+        descending=True,
+        limit=limit,
+        cursor_key=cursor_key,
+        encode_fn=lambda r: encode_ts_cursor("model_runs", r.created_at, r.id),
+        include_total=include_total and use_envelope,
+    )
+    items = [ModelRunOut.model_validate(r, from_attributes=True) for r in rows]
+    if use_envelope:
+        return PaginatedOut[ModelRunOut](items=items, next_cursor=next_cursor, total_count=total_count)
+    mark_deprecated_list(response, "/v1/model-runs")
+    return items
 
 
 @router.post("/v1/incidents/{incident_id}/resolve", response_model=IncidentOut)
@@ -567,23 +643,37 @@ async def latest_trust(
     return _trust_out(row)
 
 
-@router.get("/v1/agents/{agent_id}/trust/history", response_model=List[TrustOut])
+@router.get("/v1/agents/{agent_id}/trust/history", response_model=Union[PaginatedOut[TrustOut], List[TrustOut]])
 async def trust_history(
     agent_id: str,
+    response: Response,
     limit: int = Query(default=50, ge=1, le=500),
+    cursor: Optional[str] = Query(default=None),
+    envelope: bool = Query(default=False),
+    include_total: bool = Query(default=False),
     project: Project = Depends(get_current_project),
     db: AsyncSession = Depends(get_db),
-) -> List[TrustOut]:
+) -> Union[PaginatedOut[TrustOut], List[TrustOut]]:
     agent = await _agent_or_404(db, project, agent_id)
-    rows = (
-        await db.execute(
-            select(TrustScore)
-            .where(TrustScore.agent_id == agent.id)
-            .order_by(TrustScore.computed_at.desc())
-            .limit(limit)
-        )
-    ).scalars()
-    return [_trust_out(r) for r in rows]
+    cursor_key = parse_ts_cursor_or_400(cursor, "trust_history")
+    use_envelope = cursor is not None or envelope
+    rows, next_cursor, total_count = await crud.fetch_keyset_page(
+        db,
+        TrustScore,
+        filters=[TrustScore.agent_id == agent.id],
+        sort_col=TrustScore.computed_at,
+        id_col=TrustScore.id,
+        descending=True,
+        limit=limit,
+        cursor_key=cursor_key,
+        encode_fn=lambda r: encode_ts_cursor("trust_history", r.computed_at, r.id),
+        include_total=include_total and use_envelope,
+    )
+    items = [_trust_out(r) for r in rows]
+    if use_envelope:
+        return PaginatedOut[TrustOut](items=items, next_cursor=next_cursor, total_count=total_count)
+    mark_deprecated_list(response, f"/v1/agents/{agent_id}/trust/history")
+    return items
 
 
 @router.get("/v1/agents/{agent_id}/trust-inputs", response_model=TrustInputsOut)

@@ -48,10 +48,11 @@ export async function requireProjectScope(): Promise<ViewerScope> {
 }
 
 /** Same, for route handlers, where a redirect is the wrong response. */
-export async function projectScopeOrNull(): Promise<ViewerScope | null> {
+export async function projectScopeOrNull(projectId?: string | null): Promise<ViewerScope | null> {
   const session = await auth();
   const email = session?.user?.email?.toLowerCase();
   if (!email) return null;
+  if (projectId) return { email, projectId };
   const { active } = await getViewerContext();
   return active ? { email, projectId: active.id } : null;
 }

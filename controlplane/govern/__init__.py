@@ -12,7 +12,15 @@ from .identity import (
     sign_manifest,
     verify_manifest,
 )
-from .monitor import Monitor
+from .monitor import (
+    AlertChannel,
+    AlertRoute,
+    EmailChannel,
+    Monitor,
+    RetryPolicy,
+    SlackChannel,
+    WebhookChannel,
+)
 from .policy import ScopeGuard, ToolBinding
 from .trust import TrustResult, compute_trust
 
@@ -23,11 +31,17 @@ __all__ = [
     "ManifestError",
     "ManifestExpired",
     "ManifestNotYetValid",
+    "AlertChannel",
+    "AlertRoute",
+    "EmailChannel",
     "Monitor",
+    "RetryPolicy",
+    "SlackChannel",
     "ScopeGuard",
     "ScopeManifest",
     "ToolBinding",
     "TrustResult",
+    "WebhookChannel",
     "agent_id_for",
     "canonical_json",
     "compute_trust",

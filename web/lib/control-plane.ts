@@ -5,10 +5,13 @@
 
 import {
   NotFoundError,
+  buildPaginationQuery,
   ingestFetch,
   ingestFetchBinary,
   ingestFetchPublic,
   ingestWrite,
+  type PaginatedOut,
+  type PaginationParams,
   type ViewerScope,
 } from "./api";
 
@@ -300,18 +303,50 @@ export const getManifests = (scope: ViewerScope, id: string) =>
 export const getTokens = (scope: ViewerScope, id: string) =>
   ingestFetch<TokenOut[]>(`/v1/agents/${enc(id)}/tokens`, scope);
 
-export const getTrustHistory = (scope: ViewerScope, id: string, limit = 50) =>
-  ingestFetch<TrustOut[]>(`/v1/agents/${enc(id)}/trust/history?limit=${limit}`, scope);
+async function paginateAll<T>(
+  fetchPage: (cursor: string | null) => Promise<PaginatedOut<T>>,
+  maxPages = 50
+): Promise<T[]> {
+  const all: T[] = [];
+  let cursor: string | null = null;
+  const seen = new Set<string>();
+  for (let i = 0; i < maxPages; i++) {
+    const page = await fetchPage(cursor);
+    all.push(...page.items);
+    if (!page.next_cursor || seen.has(page.next_cursor)) break;
+    seen.add(page.next_cursor);
+    cursor = page.next_cursor;
+  }
+  return all;
+}
 
-export function getIncidents(
+export const getTrustHistory = async (scope: ViewerScope, id: string, limit = 50) => {
+  const q = buildPaginationQuery({ limit });
+  const data = await ingestFetch<PaginatedOut<TrustOut>>(`/v1/agents/${enc(id)}/trust/history?${q}`, scope);
+  return data.items;
+};
+
+export function getIncidentsPage(
+  scope: ViewerScope,
+  filter: { agentId?: string; runId?: string; status?: string; limit?: number; cursor?: string | null; includeTotal?: boolean } = {}
+): Promise<PaginatedOut<IncidentOut>> {
+  const q = buildPaginationQuery({
+    limit: filter.limit ?? 50,
+    cursor: filter.cursor,
+    includeTotal: filter.includeTotal,
+    agent_id: filter.agentId,
+    run_id: filter.runId,
+    status: filter.status,
+  });
+  return ingestFetch<PaginatedOut<IncidentOut>>(`/v1/incidents?${q}`, scope);
+}
+
+export async function getIncidents(
   scope: ViewerScope,
   filter: { agentId?: string; runId?: string; status?: string; limit?: number } = {}
-) {
-  const params = new URLSearchParams({ limit: String(filter.limit ?? 50) });
-  if (filter.agentId) params.set("agent_id", filter.agentId);
-  if (filter.runId) params.set("run_id", filter.runId);
-  if (filter.status) params.set("status", filter.status);
-  return ingestFetch<IncidentOut[]>(`/v1/incidents?${params}`, scope);
+): Promise<IncidentOut[]> {
+  const page = await getIncidentsPage(scope, filter);
+  return page.items;
 }
 
 export async function getIncident(scope: ViewerScope, id: string): Promise<IncidentOut | null> {
@@ -324,29 +359,39 @@ export async function getIncident(scope: ViewerScope, id: string): Promise<Incid
 }
 
 export const getFilings = (scope: ViewerScope, incidentId: string) =>
-  ingestFetch<FilingOut[]>(`/v1/incidents/${enc(incidentId)}/filings`, scope);
+  paginateAll((cursor) => {
+    const q = buildPaginationQuery({ limit: 200, cursor });
+    return ingestFetch<PaginatedOut<FilingOut>>(`/v1/incidents/${enc(incidentId)}/filings?${q}`, scope);
+  });
 
 export async function getCaseForIncident(scope: ViewerScope, incidentId: string) {
-  const data = await ingestFetch<{ cases: RegressionCaseOut[] }>(
-    `/v1/regression-cases?incident_id=${enc(incidentId)}&limit=1`,
-    scope
-  );
-  return data.cases[0] ?? null;
+  const q = buildPaginationQuery({ incident_id: incidentId, limit: 1 });
+  const data = await ingestFetch<PaginatedOut<RegressionCaseOut>>(`/v1/regression-cases?${q}`, scope);
+  return data.items[0] ?? null;
+}
+
+export function getCaseResultsPage(
+  scope: ViewerScope,
+  caseId: string,
+  params: PaginationParams = {}
+): Promise<PaginatedOut<TestResultOut>> {
+  const q = buildPaginationQuery({ limit: params.limit ?? 50, cursor: params.cursor, includeTotal: params.includeTotal });
+  return ingestFetch<PaginatedOut<TestResultOut>>(`/v1/regression-cases/${enc(caseId)}/results?${q}`, scope);
 }
 
 export async function getCaseResults(scope: ViewerScope, caseId: string) {
-  const data = await ingestFetch<{ results: TestResultOut[] }>(
-    `/v1/regression-cases/${enc(caseId)}/results`,
-    scope
-  );
-  return data.results;
+  const page = await getCaseResultsPage(scope, caseId);
+  return page.items;
 }
 
 export const getGeneratedTest = (scope: ViewerScope, caseId: string) =>
   ingestFetch<GeneratedTest>(`/v1/regression-cases/${enc(caseId)}/generated-test`, scope);
 
 export const getModelRuns = (scope: ViewerScope) =>
-  ingestFetch<ModelRunOut[]>("/v1/model-runs?limit=2000", scope);
+  paginateAll((cursor) => {
+    const q = buildPaginationQuery({ limit: 200, cursor });
+    return ingestFetch<PaginatedOut<ModelRunOut>>(`/v1/model-runs?${q}`, scope);
+  });
 
 export const enableShare = (scope: ViewerScope, id: string) =>
   ingestWrite<{ share_token: string | null }>(`/v1/incidents/${enc(id)}/share`, scope);

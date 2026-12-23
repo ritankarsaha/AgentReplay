@@ -1,12 +1,21 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, status
+from typing import Optional, Union
+
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import crud
 from ..db import get_db
 from ..deps import require_viewer_service
-from ..schemas import LoginEventIn, LoginEventListOut, LoginEventOut, login_event_to_out
+from ..pagination import mark_deprecated_list, parse_ts_cursor_or_400
+from ..schemas import (
+    LoginEventIn,
+    LoginEventListOut,
+    LoginEventOut,
+    PaginatedOut,
+    login_event_to_out,
+)
 
 router = APIRouter(tags=["auth-events"])
 
@@ -38,12 +47,29 @@ async def create_login_event(
     return login_event_to_out(event)
 
 
-@router.get("/v1/auth-events", response_model=LoginEventListOut)
+@router.get("/v1/auth-events", response_model=Union[PaginatedOut[LoginEventOut], LoginEventListOut])
 async def list_login_events(
+    response: Response,
     _: None = Depends(require_viewer_service),
     db: AsyncSession = Depends(get_db),
     limit: int = Query(default=50, ge=1, le=200),
-) -> LoginEventListOut:
+    cursor: Optional[str] = Query(default=None),
+    envelope: bool = Query(default=False),
+    include_total: bool = Query(default=False),
+) -> Union[PaginatedOut[LoginEventOut], LoginEventListOut]:
     """Backs the viewer's `/logins` table -- who has signed in, most recent first."""
-    events = await crud.list_login_events(db, limit=limit)
-    return LoginEventListOut(events=[login_event_to_out(e) for e in events])
+    cursor_key = parse_ts_cursor_or_400(cursor, "auth_events")
+    use_envelope = cursor is not None or envelope
+    events, next_cursor, total_count = await crud.list_login_events_page(
+        db,
+        limit=limit,
+        cursor_key=cursor_key,
+        include_total=include_total and use_envelope,
+    )
+    items = [login_event_to_out(e) for e in events]
+    if use_envelope:
+        return PaginatedOut[LoginEventOut](
+            items=items, next_cursor=next_cursor, total_count=total_count
+        )
+    mark_deprecated_list(response, "/v1/auth-events")
+    return LoginEventListOut(events=items)

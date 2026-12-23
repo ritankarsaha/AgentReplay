@@ -123,3 +123,21 @@ def test_http_token_store_roundtrip_through_broker():
     with pytest.raises(Exception, match="token_revoked"):
         broker.authorize(issued.token, "airline", "search")
     assert broker.revoke("atk_missing") is False
+
+
+def test_paginated_list_methods_follow_next_cursor():
+    seen_queries = []
+
+    def handler(request):
+        seen_queries.append((request.url.path, dict(request.url.params)))
+        cursor = request.url.params.get("cursor")
+        assert request.url.params.get("envelope") == "true"
+        if cursor is None:
+            return httpx.Response(200, json={"items": [{"id": "1"}], "next_cursor": "p2"})
+        return httpx.Response(200, json={"items": [{"id": "2"}], "next_cursor": None})
+
+    client = make_client(handler)
+    assert [i["id"] for i in client.list_incidents(status="open")] == ["1", "2"]
+    assert [f["id"] for f in client.list_filings("inc-1")] == ["1", "2"]
+    assert [m["id"] for m in client.list_model_runs("run-1")] == ["1", "2"]
+    assert len(seen_queries) == 6

@@ -246,6 +246,44 @@ tool names. `agentreplay agent revoke <agent_id> <version>` stops running agents
 `max_spend_inr` is in rupees and needs a `ToolBinding(amount_arg=...)` to know which
 argument is the amount.
 
+### Alert delivery channels
+
+A halt can deliver an alert to a webhook, Slack, email, or a custom channel.
+Configure channels and routes when calling `govern()`:
+
+```python
+import os
+
+from controlplane.govern import AlertRoute, SlackChannel, WebhookChannel
+from controlplane.onboard import govern
+
+channels = [
+    WebhookChannel(
+        "https://example.test/agentreplay",
+        secret=os.environ["AGENTREPLAY_WEBHOOK_SECRET"],
+    ),
+    SlackChannel(os.environ["AGENTREPLAY_SLACK_WEBHOOK"]),
+]
+
+govern(
+    "support-bot",
+    allowed_tools=["lookup_order", "issue_refund"],
+    channels=channels,
+    routes=[
+        AlertRoute(
+            channels=("webhook", "slack"),
+            minimum_severity="high",
+        )
+    ],
+)
+```
+
+The built-in channels retry transient `429` and `5xx` responses with bounded
+exponential backoff. Delivery failures never prevent the guard from halting the
+run. Keep webhook secrets, Slack webhook URLs, SMTP credentials, and other
+tokens in environment variables; never commit them. Webhook signatures use the
+`X-AgentReplay-Signature` header with an HMAC-SHA256 digest.
+
 ## Try it with no API key
 
 `python -m examples.byo_agent.demo` records and replays a plain tool-calling Anthropic

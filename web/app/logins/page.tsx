@@ -1,17 +1,17 @@
 import { Suspense } from "react";
 
 import { EmptyState } from "@/components/empty-state";
-import { LoginsTable } from "@/components/logins-table";
 import { LoginsTableSkeleton } from "@/components/logins-table-skeleton";
+import { PaginatedLoginsTable } from "@/components/paginated-logins-table";
 import { notFound } from "next/navigation";
 
-import { getLoginEvents } from "@/lib/api";
+import { getLoginEventsPage } from "@/lib/api";
 import { getViewerContext, isAdminEmail } from "@/lib/viewer";
 
 async function LoginsTableSection() {
-  const events = await getLoginEvents();
+  const page = await getLoginEventsPage({ limit: 50, includeTotal: true });
 
-  if (events.length === 0) {
+  if (page.items.length === 0) {
     return (
       <EmptyState
         title="No sign-ins yet"
@@ -20,7 +20,13 @@ async function LoginsTableSection() {
     );
   }
 
-  return <LoginsTable events={events} />;
+  return (
+    <PaginatedLoginsTable
+      initialItems={page.items}
+      initialNextCursor={page.next_cursor}
+      totalCount={page.total_count}
+    />
+  );
 }
 
 export default async function LoginsPage() {

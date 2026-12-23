@@ -2,17 +2,18 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from sqlalchemy import Table, case, func, select
+from sqlalchemy import Table, case, func, literal, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from .security import generate_api_key, generate_project_id, hash_api_key
 from .models import Agent, Incident, LoginEvent, Project, ProjectMember, RegressionCase, Run, SpanModel, TestResult
+from .pagination import encode_ts_cursor
 from .schemas import SpanIn
+from .security import generate_api_key, generate_project_id, hash_api_key
 
 # Must match `agentreplay/fail.py`'s `FAIL_SPAN_TYPE`/`FAIL_SPAN_NAME` — the
 # SDK's `agentreplay.fail()` (chunk 3.5) has no dedicated write endpoint; it
@@ -333,23 +334,96 @@ async def ingest_batch(
     return accepted, set(failure_signals.keys())
 
 
+async def fetch_keyset_page(
+    session: AsyncSession,
+    model: Any,
+    *,
+    filters: Sequence[Any],
+    sort_col: Any,
+    id_col: Any,
+    descending: bool,
+    limit: int,
+    cursor_key: Optional[Tuple[Any, str]],
+    encode_fn: Callable[[Any], str],
+    include_total: bool = False,
+) -> Tuple[List[Any], Optional[str], Optional[int]]:
+    """Fetch one keyset-paginated slice (`limit + 1` probe) with stable `(sort_col, id)` ordering."""
+    total_count: Optional[int] = None
+    if include_total:
+        total_stmt = select(func.count()).select_from(model).where(*filters)
+        total_count = int((await session.scalar(total_stmt)) or 0)
+
+    stmt = select(model).where(*filters)
+    if cursor_key is not None:
+        key_val, id_val = cursor_key
+        lhs = tuple_(sort_col, id_col)
+        rhs = tuple_(literal(key_val, type_=sort_col.type), literal(id_val, type_=id_col.type))
+        stmt = stmt.where(lhs < rhs if descending else lhs > rhs)
+
+    order = (sort_col.desc(), id_col.desc()) if descending else (sort_col.asc(), id_col.asc())
+    rows = list((await session.scalars(stmt.order_by(*order).limit(limit + 1))).all())
+
+    has_more = len(rows) > limit
+    items = rows[:limit]
+    next_cursor = encode_fn(items[-1]) if has_more and items else None
+    return items, next_cursor, total_count
+
+
+async def list_runs_page(
+    session: AsyncSession,
+    *,
+    project_id: str,
+    limit: int = 50,
+    cursor_key: Optional[Tuple[datetime, str]] = None,
+    include_total: bool = False,
+) -> Tuple[List[Run], Optional[str], Optional[int]]:
+    return await fetch_keyset_page(
+        session,
+        Run,
+        filters=[Run.project_id == project_id],
+        sort_col=Run.started_at,
+        id_col=Run.id,
+        descending=True,
+        limit=limit,
+        cursor_key=cursor_key,
+        encode_fn=lambda r: encode_ts_cursor("runs", r.started_at, r.id),
+        include_total=include_total,
+    )
+
+
 async def list_runs(session: AsyncSession, *, project_id: str, limit: int = 50) -> List[Run]:
-    stmt = (
-        select(Run)
-        .where(Run.project_id == project_id)
-        .order_by(Run.started_at.desc())
-        .limit(limit)
-    )
-    result = await session.execute(stmt)
-    return list(result.scalars().all())
+    items, _, _ = await list_runs_page(session, project_id=project_id, limit=limit)
+    return items
 
 
-async def get_run_with_spans(session: AsyncSession, *, project_id: str, run_id: str) -> Optional[Run]:
-    stmt = (
-        select(Run)
-        .options(selectinload(Run.spans))
-        .where(Run.project_id == project_id, Run.id == run_id)
+async def list_spans_page(
+    session: AsyncSession,
+    *,
+    run_id: str,
+    limit: int = 50,
+    cursor_key: Optional[Tuple[datetime, str]] = None,
+    include_total: bool = False,
+) -> Tuple[List[SpanModel], Optional[str], Optional[int]]:
+    return await fetch_keyset_page(
+        session,
+        SpanModel,
+        filters=[SpanModel.run_id == run_id],
+        sort_col=SpanModel.started_at,
+        id_col=SpanModel.id,
+        descending=False,
+        limit=limit,
+        cursor_key=cursor_key,
+        encode_fn=lambda s: encode_ts_cursor("spans", s.started_at, s.id),
+        include_total=include_total,
     )
+
+
+async def get_run_with_spans(
+    session: AsyncSession, *, project_id: str, run_id: str, include_spans: bool = True
+) -> Optional[Run]:
+    stmt = select(Run).where(Run.project_id == project_id, Run.id == run_id)
+    if include_spans:
+        stmt = stmt.options(selectinload(Run.spans))
     result = await session.execute(stmt)
     return result.scalar_one_or_none()
 
@@ -367,6 +441,36 @@ async def get_run_with_spans_by_id(session: AsyncSession, *, run_id: str) -> Opt
     return result.scalar_one_or_none()
 
 
+async def list_regression_cases_page(
+    session: AsyncSession,
+    *,
+    project_id: str,
+    status: Optional[str] = None,
+    incident_id: Optional[str] = None,
+    limit: int = 100,
+    cursor_key: Optional[Tuple[datetime, str]] = None,
+    include_total: bool = False,
+) -> Tuple[List[RegressionCase], Optional[str], Optional[int]]:
+    """`status=None` returns every status; the CI gate always passes `status="active"`."""
+    filters: List[Any] = [RegressionCase.project_id == project_id]
+    if status is not None:
+        filters.append(RegressionCase.status == status)
+    if incident_id is not None:
+        filters.append(RegressionCase.incident_id == incident_id)
+    return await fetch_keyset_page(
+        session,
+        RegressionCase,
+        filters=filters,
+        sort_col=RegressionCase.created_at,
+        id_col=RegressionCase.id,
+        descending=True,
+        limit=limit,
+        cursor_key=cursor_key,
+        encode_fn=lambda c: encode_ts_cursor("regression_cases", c.created_at, c.id),
+        include_total=include_total,
+    )
+
+
 async def list_regression_cases(
     session: AsyncSession,
     *,
@@ -375,15 +479,10 @@ async def list_regression_cases(
     incident_id: Optional[str] = None,
     limit: int = 100,
 ) -> List[RegressionCase]:
-    """`status=None` returns every status; the CI gate always passes `status="active"`."""
-    stmt = select(RegressionCase).where(RegressionCase.project_id == project_id)
-    if status is not None:
-        stmt = stmt.where(RegressionCase.status == status)
-    if incident_id is not None:
-        stmt = stmt.where(RegressionCase.incident_id == incident_id)
-    stmt = stmt.order_by(RegressionCase.created_at.desc()).limit(limit)
-    result = await session.execute(stmt)
-    return list(result.scalars().all())
+    items, _, _ = await list_regression_cases_page(
+        session, project_id=project_id, status=status, incident_id=incident_id, limit=limit
+    )
+    return items
 
 
 async def get_regression_case(
@@ -455,17 +554,33 @@ async def insert_test_result(
     return result
 
 
+async def list_test_results_page(
+    session: AsyncSession,
+    *,
+    case_id: str,
+    limit: int = 50,
+    cursor_key: Optional[Tuple[datetime, str]] = None,
+    include_total: bool = False,
+) -> Tuple[List[TestResult], Optional[str], Optional[int]]:
+    return await fetch_keyset_page(
+        session,
+        TestResult,
+        filters=[TestResult.case_id == case_id],
+        sort_col=TestResult.created_at,
+        id_col=TestResult.id,
+        descending=True,
+        limit=limit,
+        cursor_key=cursor_key,
+        encode_fn=lambda r: encode_ts_cursor("test_results", r.created_at, r.id),
+        include_total=include_total,
+    )
+
+
 async def list_test_results(
     session: AsyncSession, *, case_id: str, limit: int = 50
 ) -> List[TestResult]:
-    stmt = (
-        select(TestResult)
-        .where(TestResult.case_id == case_id)
-        .order_by(TestResult.created_at.desc())
-        .limit(limit)
-    )
-    result = await session.execute(stmt)
-    return list(result.scalars().all())
+    items, _, _ = await list_test_results_page(session, case_id=case_id, limit=limit)
+    return items
 
 
 async def insert_login_event(
@@ -491,12 +606,28 @@ async def insert_login_event(
     return event
 
 
-async def list_login_events(session: AsyncSession, *, limit: int = 50) -> List[LoginEvent]:
+async def list_login_events_page(
+    session: AsyncSession,
+    *,
+    limit: int = 50,
+    cursor_key: Optional[Tuple[datetime, str]] = None,
+    include_total: bool = False,
+) -> Tuple[List[LoginEvent], Optional[str], Optional[int]]:
     """All sign-ins, newest first -- an operator-wide audit log, not tenant data."""
-    stmt = (
-        select(LoginEvent)
-        .order_by(LoginEvent.created_at.desc())
-        .limit(limit)
+    return await fetch_keyset_page(
+        session,
+        LoginEvent,
+        filters=[],
+        sort_col=LoginEvent.created_at,
+        id_col=LoginEvent.id,
+        descending=True,
+        limit=limit,
+        cursor_key=cursor_key,
+        encode_fn=lambda e: encode_ts_cursor("auth_events", e.created_at, e.id),
+        include_total=include_total,
     )
-    result = await session.execute(stmt)
-    return list(result.scalars().all())
+
+
+async def list_login_events(session: AsyncSession, *, limit: int = 50) -> List[LoginEvent]:
+    items, _, _ = await list_login_events_page(session, limit=limit)
+    return items

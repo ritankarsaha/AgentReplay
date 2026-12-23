@@ -11,7 +11,7 @@ import pytest
 import agentreplay
 from agentreplay import ScopeViolation
 from controlplane.client import ControlPlaneClient
-from controlplane.govern import ToolBinding, generate_keypair
+from controlplane.govern import AlertRoute, RetryPolicy, ToolBinding, generate_keypair
 from controlplane.onboard import OnboardingError, govern, load_or_create_keypair
 
 
@@ -111,6 +111,35 @@ def test_govern_registers_publishes_and_enforces(env):
         issue_refund(amount_inr=1)
     assert halted.value.rule == "run_halted"
     assert spent == [60]
+
+
+def test_govern_wires_alert_channels_routes_and_retry_policy(env):
+    _, client = env
+
+    class RecordingChannel:
+        name = "recording"
+
+        def deliver(self, alert):
+            return {"ok": True}
+
+    channel = RecordingChannel()
+    route = AlertRoute(channels=("recording",), minimum_severity="critical")
+    retry_policy = RetryPolicy(attempts=2)
+
+    governed = govern(
+        "alerting-bot",
+        allowed_tools=["ping"],
+        channels=[channel],
+        routes=[route],
+        retry_policy=retry_policy,
+        severity="critical",
+        client=client,
+    )
+
+    assert governed.monitor.channels["recording"] is channel
+    assert governed.monitor.routes == [route]
+    assert governed.monitor.retry_policy is retry_policy
+    assert governed.monitor.severity == "critical"
 
 
 def test_spend_cap_denies_the_overspending_call(env):

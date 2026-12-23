@@ -3,14 +3,14 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { AgentIdentityCard } from "@/components/agent-identity-card";
-import { IncidentList } from "@/components/incident-list";
 import { ManifestCard } from "@/components/manifest-card";
+import { PaginatedIncidentList } from "@/components/paginated-incident-list";
 import { TokensCard } from "@/components/tokens-card";
 import { TrustBreakdown } from "@/components/trust-breakdown";
 import { TrustGauge } from "@/components/trust-gauge";
 import { TrustHistory } from "@/components/trust-history";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { getAgent, getIncidents, getManifests, getTokens, getTrustHistory } from "@/lib/control-plane";
+import { getAgent, getIncidentsPage, getManifests, getTokens, getTrustHistory } from "@/lib/control-plane";
 import { requireProjectScope } from "@/lib/viewer";
 
 export default async function AgentPage({ params }: { params: Promise<{ id: string }> }) {
@@ -19,11 +19,11 @@ export default async function AgentPage({ params }: { params: Promise<{ id: stri
   const agent = await getAgent(scope, id);
   if (!agent) notFound();
 
-  const [manifests, tokens, history, incidents] = await Promise.all([
+  const [manifests, tokens, history, incidentsPage] = await Promise.all([
     getManifests(scope, id),
     getTokens(scope, id),
     getTrustHistory(scope, id),
-    getIncidents(scope, { agentId: id, limit: 10 }),
+    getIncidentsPage(scope, { agentId: id, limit: 10, includeTotal: true }),
   ]);
   const latest = history[0] ?? null;
 
@@ -67,7 +67,13 @@ export default async function AgentPage({ params }: { params: Promise<{ id: stri
       <TokensCard tokens={tokens} />
       <div className="flex flex-col gap-2">
         <h2 className="text-sm font-medium">Incidents</h2>
-        <IncidentList incidents={incidents} />
+        <PaginatedIncidentList
+          initialItems={incidentsPage.items}
+          initialNextCursor={incidentsPage.next_cursor}
+          totalCount={incidentsPage.total_count}
+          agentId={id}
+          limit={10}
+        />
       </div>
     </main>
   );

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
+
 import app.routers.regression as regression_router
 from app.regression import InvalidStatusTransition
 
@@ -319,3 +321,33 @@ async def test_list_results_case_not_found(client):
         "/v1/regression-cases/does-not-exist/results", headers=auth_headers()
     )
     assert resp.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"trials": -1, "passes": 0, "verdict": "fail"},
+        {"trials": 3, "passes": -1, "verdict": "fail"},
+        {"trials": 3, "passes": 4, "verdict": "pass"},
+        {"trials": 3, "passes": 3, "verdict": "great"},
+    ],
+)
+async def test_register_result_rejects_invalid_values(client, monkeypatch, payload):
+    case_id = await _register_real_case(client, monkeypatch)
+
+    resp = await client.post(
+        f"/v1/regression-cases/{case_id}/results", json=payload, headers=auth_headers()
+    )
+    assert resp.status_code == 422
+
+
+async def test_register_result_accepts_zero_trials(client, monkeypatch):
+    case_id = await _register_real_case(client, monkeypatch)
+
+    resp = await client.post(
+        f"/v1/regression-cases/{case_id}/results",
+        json={"trials": 0, "passes": 0, "verdict": "insufficient_evidence"},
+        headers=auth_headers(),
+    )
+    assert resp.status_code == 201
+    assert resp.json()["pass_rate"] == 0.0

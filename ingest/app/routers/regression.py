@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import crud
@@ -11,6 +11,7 @@ from ..config import get_settings
 from ..db import get_db
 from ..deps import get_current_project
 from ..models import Project
+from ..pagination import mark_deprecated_list, parse_ts_cursor_or_400
 from ..regression import (
     InvalidStatusTransition,
     apply_status_transition,
@@ -19,6 +20,7 @@ from ..regression import (
 )
 from ..schemas import (
     CaptureProductionRequest,
+    PaginatedOut,
     RegisterCaseRequest,
     RegisterResultRequest,
     RegressionCaseListOut,
@@ -108,19 +110,40 @@ async def capture_production_case(
     return regression_case_to_out(case)
 
 
-@router.get("/v1/regression-cases", response_model=RegressionCaseListOut)
+@router.get(
+    "/v1/regression-cases",
+    response_model=Union[PaginatedOut[RegressionCaseOut], RegressionCaseListOut],
+)
 async def list_cases(
+    response: Response,
     status_filter: Optional[str] = Query(default=None, alias="status"),
     incident_id: Optional[str] = None,
     project: Project = Depends(get_current_project),
     db: AsyncSession = Depends(get_db),
     limit: int = Query(default=100, ge=1, le=500),
-) -> RegressionCaseListOut:
+    cursor: Optional[str] = Query(default=None),
+    envelope: bool = Query(default=False),
+    include_total: bool = Query(default=False),
+) -> Union[PaginatedOut[RegressionCaseOut], RegressionCaseListOut]:
     """List regression cases, optionally filtered by `status` and `incident_id`."""
-    cases = await crud.list_regression_cases(
-        db, project_id=project.id, status=status_filter, incident_id=incident_id, limit=limit
+    cursor_key = parse_ts_cursor_or_400(cursor, "regression_cases")
+    use_envelope = cursor is not None or envelope
+    cases, next_cursor, total_count = await crud.list_regression_cases_page(
+        db,
+        project_id=project.id,
+        status=status_filter,
+        incident_id=incident_id,
+        limit=limit,
+        cursor_key=cursor_key,
+        include_total=include_total and use_envelope,
     )
-    return RegressionCaseListOut(cases=[regression_case_to_out(c) for c in cases])
+    items = [regression_case_to_out(c) for c in cases]
+    if use_envelope:
+        return PaginatedOut[RegressionCaseOut](
+            items=items, next_cursor=next_cursor, total_count=total_count
+        )
+    mark_deprecated_list(response, "/v1/regression-cases")
+    return RegressionCaseListOut(cases=items)
 
 
 @router.get("/v1/regression-cases/{case_id}", response_model=RegressionCaseOut)
@@ -192,16 +215,37 @@ async def register_result(
     return test_result_to_out(result)
 
 
-@router.get("/v1/regression-cases/{case_id}/results", response_model=TestResultListOut)
+@router.get(
+    "/v1/regression-cases/{case_id}/results",
+    response_model=Union[PaginatedOut[TestResultOut], TestResultListOut],
+)
 async def list_results(
     case_id: str,
+    response: Response,
     project: Project = Depends(get_current_project),
     db: AsyncSession = Depends(get_db),
     limit: int = Query(default=50, ge=1, le=200),
-) -> TestResultListOut:
+    cursor: Optional[str] = Query(default=None),
+    envelope: bool = Query(default=False),
+    include_total: bool = Query(default=False),
+) -> Union[PaginatedOut[TestResultOut], TestResultListOut]:
     case = await crud.get_regression_case(db, project_id=project.id, case_id=case_id)
     if case is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Regression case not found")
 
-    results = await crud.list_test_results(db, case_id=case.id, limit=limit)
-    return TestResultListOut(results=[test_result_to_out(r) for r in results])
+    cursor_key = parse_ts_cursor_or_400(cursor, "test_results")
+    use_envelope = cursor is not None or envelope
+    results, next_cursor, total_count = await crud.list_test_results_page(
+        db,
+        case_id=case.id,
+        limit=limit,
+        cursor_key=cursor_key,
+        include_total=include_total and use_envelope,
+    )
+    items = [test_result_to_out(r) for r in results]
+    if use_envelope:
+        return PaginatedOut[TestResultOut](
+            items=items, next_cursor=next_cursor, total_count=total_count
+        )
+    mark_deprecated_list(response, f"/v1/regression-cases/{case_id}/results")
+    return TestResultListOut(results=items)

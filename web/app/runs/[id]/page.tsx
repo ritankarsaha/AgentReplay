@@ -7,12 +7,10 @@ import { GenerateTestCard } from "@/components/generate-test-card";
 import { HaltedBanner } from "@/components/halted-banner";
 import { PromoteCaseCard } from "@/components/promote-case-card";
 import { RunHeader } from "@/components/run-header";
-import { RunStats } from "@/components/run-stats";
-import { SpanTimeline } from "@/components/span-timeline";
-import { getRun } from "@/lib/api";
+import { RunSpansSection } from "@/components/run-spans-section";
+import { getRun, getRunSpansPage } from "@/lib/api";
 import { getIncidents } from "@/lib/control-plane";
 import { requireProjectScope } from "@/lib/viewer";
-import { buildSpanTree } from "@/lib/span-tree";
 
 export default async function RunDetailPage({
   params,
@@ -21,13 +19,14 @@ export default async function RunDetailPage({
 }) {
   const { id } = await params;
   const scope = await requireProjectScope();
-  const run = await getRun(scope, id);
+  const run = await getRun(scope, id, { includeSpans: false });
 
   if (!run) notFound();
 
-  const incident =
-    run.status === "halted" ? ((await getIncidents(scope, { runId: run.id, limit: 1 }))[0] ?? null) : null;
-  const tree = buildSpanTree(run.spans);
+  const [spansPage, incident] = await Promise.all([
+    getRunSpansPage(scope, run.id, { limit: 200, includeTotal: true }),
+    run.status === "halted" ? getIncidents(scope, { runId: run.id, limit: 1 }).then((list) => list[0] ?? null) : Promise.resolve(null),
+  ]);
   const culpritSpanId = run.diagnosis?.culprit_span_id ?? run.root_span_id;
 
   return (
@@ -42,12 +41,17 @@ export default async function RunDetailPage({
         </Link>
       </div>
       <RunHeader run={run} />
-      {run.status === "halted" && <HaltedBanner spans={run.spans} incident={incident} />}
+      {run.status === "halted" && <HaltedBanner spans={spansPage.items} incident={incident} />}
       {run.status === "failure" && <DiagnosisCard run={run} />}
       {run.status === "failure" && <GenerateTestCard runId={run.id} />}
       {run.status === "failure" && <PromoteCaseCard runId={run.id} />}
-      <RunStats spans={run.spans} />
-      <SpanTimeline nodes={tree} spans={run.spans} culpritSpanId={culpritSpanId} />
+      <RunSpansSection
+        runId={run.id}
+        initialItems={spansPage.items}
+        initialNextCursor={spansPage.next_cursor}
+        totalCount={spansPage.total_count}
+        culpritSpanId={culpritSpanId}
+      />
     </main>
   );
 }

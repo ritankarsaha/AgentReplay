@@ -44,7 +44,17 @@ from typing import Any, Dict, List, Optional, Sequence
 import agentreplay
 
 from .client import DEFAULT_ENDPOINT, ControlPlaneClient, trust_refresher
-from .govern import KeyPair, Monitor, ScopeGuard, ScopeManifest, ToolBinding, sign_manifest
+from .govern import (
+    AlertChannel,
+    AlertRoute,
+    KeyPair,
+    Monitor,
+    RetryPolicy,
+    ScopeGuard,
+    ScopeManifest,
+    ToolBinding,
+    sign_manifest,
+)
 from .govern.identity import DEFAULT_TTL, agent_id_for
 
 RENEW_WINDOW = timedelta(days=2)
@@ -153,6 +163,10 @@ def govern(
     api_key: Optional[str] = None,
     endpoint: Optional[str] = None,
     webhook_url: Optional[str] = None,
+    channels: Optional[List[AlertChannel]] = None,
+    routes: Optional[List[AlertRoute]] = None,
+    retry_policy: Optional[RetryPolicy] = None,
+    severity: str = "high",
     ttl: Optional[timedelta] = DEFAULT_TTL,
     keypair: Optional[KeyPair] = None,
     client: Optional[ControlPlaneClient] = None,
@@ -173,7 +187,13 @@ def govern(
         client, pair, allowed_tools=allowed_tools, constraints=dict(constraints or {}), ttl=ttl
     )
 
-    monitor = Monitor(webhook_url=webhook_url)
+    monitor = Monitor(
+        webhook_url=webhook_url,
+        channels=channels,
+        routes=routes,
+        retry_policy=retry_policy,
+        severity=severity,
+    )
     guard = ScopeGuard(
         manifest,
         pair.public_key,
