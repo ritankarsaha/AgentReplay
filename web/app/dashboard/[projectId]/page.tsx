@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronLeft, ChevronRight } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, GitCompare } from "lucide-react";
 import { cookies } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -194,7 +194,18 @@ export default async function AgentDashboardPage({
           </Card>
 
           <div>
-            <h2 className="mb-2 text-sm font-medium">Recent runs</h2>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h2 className="text-sm font-medium">Recent runs</h2>
+              {(runsPage.total_count ?? runsPage.items.length) >= 2 && (
+                <Link
+                  href="/runs/compare"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  <GitCompare className="size-3.5" />
+                  Compare runs
+                </Link>
+              )}
+            </div>
             <PaginatedRunsTable
               projectId={projectId}
               initialItems={runsPage.items}
