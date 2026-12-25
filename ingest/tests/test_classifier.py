@@ -281,7 +281,96 @@ async def test_classify_run_async_is_idempotent(db_session):
         call_count += 1
         return _result()
 
-    await classify_run_async("run-1", db_session, Settings(), classify_fn=counting)
-    await classify_run_async("run-1", db_session, Settings(), classify_fn=counting)
+    first = await classify_run_async("run-1", db_session, Settings(), classify_fn=counting)
+    second = await classify_run_async("run-1", db_session, Settings(), classify_fn=counting)
 
+    assert first is True
+    assert second is False
     assert call_count == 1
+
+
+async def test_classify_run_async_concurrent_calls_execute_once(tmp_path):
+    import asyncio
+    import threading
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'concurrent.db'}"
+    engine = create_async_engine(db_url, connect_args={"check_same_thread": False})
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_factory = make_session_factory(engine)
+
+    async with session_factory() as seed_session:
+        await _make_failed_run(seed_session)
+
+    entered = threading.Event()
+    call_count = 0
+
+    def slow_classify(*args):
+        nonlocal call_count
+        call_count += 1
+        entered.set()
+        threading.Event().wait(0.05)
+        return ClassificationResult(
+            failure_class="tool_execution_error",
+            culprit_span_id="span-1",
+            diagnosis="tool failed",
+            suggested_assertion={"type": "structural", "description": "check"},
+            model="muse-spark-1.3",
+            backend="meta",
+            usage={"prompt_tokens": 100, "completion_tokens": 50, "cost_usd": 0.005},
+        )
+
+    async def run_one():
+        async with session_factory() as session:
+            return await classify_run_async("run-1", session, Settings(), classify_fn=slow_classify)
+
+    task1 = asyncio.create_task(run_one())
+    while not entered.is_set():
+        await asyncio.sleep(0.005)
+    task2 = asyncio.create_task(run_one())
+
+    outcomes = await asyncio.gather(task1, task2)
+    assert sorted(outcomes) == [False, True]
+    assert call_count == 1
+
+    async with session_factory() as verify_session:
+        run = await verify_session.get(Run, "run-1")
+        assert run.classification_status == "done"
+        assert run.diagnosis["attempt_id"]
+        assert run.diagnosis["usage"]["cost_usd"] == 0.005
+
+    await engine.dispose()
+
+
+async def test_classify_run_async_error_does_not_overwrite_concurrent_done(tmp_path):
+    import sqlite3
+
+    db_path = tmp_path / "race_err.db"
+    db_url = f"sqlite+aiosqlite:///{db_path}"
+    engine = create_async_engine(db_url, connect_args={"check_same_thread": False})
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_factory = make_session_factory(engine)
+
+    async with session_factory() as seed_session:
+        await _make_failed_run(seed_session)
+
+    def failing_after_winner(*args):
+        with sqlite3.connect(str(db_path)) as con:
+            con.execute(
+                "UPDATE runs SET classification_status = 'done', failure_class = 'other', diagnosis = ? WHERE id = ?",
+                ('{"attempt_id": "winner-att", "text": "winner"}', "run-1"),
+            )
+            con.commit()
+        raise RuntimeError("loser failed")
+
+    async with session_factory() as loser_session:
+        ran = await classify_run_async("run-1", loser_session, Settings(), classify_fn=failing_after_winner)
+        assert ran is False
+
+    async with session_factory() as verify_session:
+        run = await verify_session.get(Run, "run-1")
+        assert run.classification_status == "done"
+        assert run.diagnosis["attempt_id"] == "winner-att"
+
+    await engine.dispose()

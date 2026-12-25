@@ -19,10 +19,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, AsyncIterator, Callable, Optional, Sequence
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import crud
@@ -266,13 +269,37 @@ def classify_trace(trace_summary: str, settings: Settings) -> ClassificationResu
     )
 
 
+_RUN_LOCKS: dict[int, dict[str, list[Any]]] = {}
+
+
+@asynccontextmanager
+async def _run_classification_lock(run_id: str) -> AsyncIterator[None]:
+    loop_id = id(asyncio.get_running_loop())
+    locks = _RUN_LOCKS.setdefault(loop_id, {})
+    entry = locks.get(run_id)
+    if entry is None:
+        entry = [asyncio.Lock(), 0]
+        locks[run_id] = entry
+    entry[1] += 1
+    lock: asyncio.Lock = entry[0]
+    try:
+        async with lock:
+            yield
+    finally:
+        entry[1] -= 1
+        if entry[1] == 0:
+            locks.pop(run_id, None)
+            if not locks:
+                _RUN_LOCKS.pop(loop_id, None)
+
+
 async def classify_run_async(
     run_id: str,
     session: AsyncSession,
     settings: Settings,
     *,
     classify_fn: Callable[[str, Settings], ClassificationResult] = classify_trace,
-) -> None:
+) -> bool:
     """Classify one run and persist the result. Idempotent and safe to call repeatedly.
 
     No-ops if the run doesn't exist, isn't `failure`/`halted`,
@@ -284,43 +311,69 @@ async def classify_run_async(
     codebase's swappable-factory pattern, e.g. `exporter._build_client`) —
     defaults to the real `classify_trace()` dispatcher.
     """
-    run = await crud.get_run_with_spans_by_id(session, run_id=run_id)
-    if run is None or run.status not in CLASSIFIABLE_STATUSES or run.classification_status == "done":
-        return
+    async with _run_classification_lock(run_id):
+        run = await crud.get_run_with_spans_by_id(session, run_id=run_id, populate_existing=True)
+        if run is None or run.status not in CLASSIFIABLE_STATUSES or run.classification_status == "done":
+            return False
 
-    trace_summary = build_trace_summary(run, run.spans)
+        trace_summary = build_trace_summary(run, run.spans)
 
-    try:
-        result = await asyncio.to_thread(classify_fn, trace_summary, settings)
-    except Exception as exc:
-        run.classification_status = "error"
-        run.diagnosis = {
-            "error": str(exc),
-            "backend": settings.classifier_backend,
-            "attempted_at": datetime.now(timezone.utc).isoformat(),
+        try:
+            result = await asyncio.to_thread(classify_fn, trace_summary, settings)
+        except Exception as exc:
+            error_diagnosis = {
+                "error": str(exc),
+                "backend": settings.classifier_backend,
+                "attempted_at": datetime.now(timezone.utc).isoformat(),
+            }
+            stmt = (
+                update(Run)
+                .where(Run.id == run_id, Run.classification_status != "done")
+                .values(classification_status="error", diagnosis=error_diagnosis)
+            )
+            res = await session.execute(stmt)
+            await session.commit()
+            if res.rowcount > 0:
+                await session.refresh(run)
+            else:
+                await crud.get_run_with_spans_by_id(session, run_id=run_id, populate_existing=True)
+            return False
+
+        # A hallucinated span id is a real risk with any LLM-generated reference
+        # — only trust `culprit_span_id` if it's an id that actually exists on
+        # this run, else fall back to whatever `root_span_id` chunk 3.5 may have
+        # already set (an explicit caller-supplied `span_id`), or null.
+        span_ids = {span.id for span in run.spans}
+        culprit_span_id = result.culprit_span_id if result.culprit_span_id in span_ids else None
+        attempt_id = str(uuid.uuid4())
+        diagnosis_payload = {
+            "attempt_id": attempt_id,
+            "failure_class": result.failure_class,
+            "culprit_span_id": culprit_span_id,
+            "text": result.diagnosis,
+            "suggested_assertion": result.suggested_assertion,
+            "model": result.model,
+            "backend": result.backend,
+            **({"usage": result.usage} if result.usage else {}),
+            "classified_at": datetime.now(timezone.utc).isoformat(),
         }
+        update_values: dict[str, Any] = {
+            "failure_class": result.failure_class,
+            "classification_status": "done",
+            "diagnosis": diagnosis_payload,
+        }
+        if culprit_span_id is not None:
+            update_values["root_span_id"] = culprit_span_id
+
+        stmt = (
+            update(Run)
+            .where(Run.id == run_id, Run.classification_status != "done")
+            .values(**update_values)
+        )
+        res = await session.execute(stmt)
         await session.commit()
-        return
-
-    # A hallucinated span id is a real risk with any LLM-generated reference
-    # — only trust `culprit_span_id` if it's an id that actually exists on
-    # this run, else fall back to whatever `root_span_id` chunk 3.5 may have
-    # already set (an explicit caller-supplied `span_id`), or null.
-    span_ids = {span.id for span in run.spans}
-    culprit_span_id = result.culprit_span_id if result.culprit_span_id in span_ids else None
-
-    run.failure_class = result.failure_class
-    if culprit_span_id is not None:
-        run.root_span_id = culprit_span_id
-    run.classification_status = "done"
-    run.diagnosis = {
-        "failure_class": result.failure_class,
-        "culprit_span_id": culprit_span_id,
-        "text": result.diagnosis,
-        "suggested_assertion": result.suggested_assertion,
-        "model": result.model,
-        "backend": result.backend,
-        **({"usage": result.usage} if result.usage else {}),
-        "classified_at": datetime.now(timezone.utc).isoformat(),
-    }
-    await session.commit()
+        if res.rowcount > 0:
+            await session.refresh(run)
+            return True
+        await crud.get_run_with_spans_by_id(session, run_id=run_id, populate_existing=True)
+        return False

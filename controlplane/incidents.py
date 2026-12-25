@@ -140,12 +140,34 @@ class IncidentPipeline:
         classified: dict = {}
         for _ in range(CLASSIFY_ATTEMPTS):
             classified = self.client.classify_incident(incident_id)
-            usage = (classified.get("diagnosis") or {}).get("usage")
-            if usage:
-                ledger.LEDGER.record("muse-spark-classifier", usage, cost=usage.get("cost_usd"))
+            self._record_classification_usage(classified)
             if classified.get("classification_status") == "done":
                 break
         return classified
+
+    @staticmethod
+    def _record_classification_usage(classified: dict) -> None:
+        if classified.get("newly_classified") is False:
+            return
+        diagnosis = classified.get("diagnosis")
+        if not isinstance(diagnosis, dict):
+            return
+        usage = diagnosis.get("usage")
+        if not isinstance(usage, dict) or not usage:
+            return
+        attempt_id = classified.get("attempt_id") or diagnosis.get("attempt_id")
+        if attempt_id:
+            idempotency_key: Optional[str] = f"classify:{attempt_id}"
+        elif classified.get("run_id") and diagnosis.get("classified_at"):
+            idempotency_key = f"classify:{classified['run_id']}:{diagnosis['classified_at']}"
+        else:
+            idempotency_key = None
+        ledger.LEDGER.record(
+            "muse-spark-classifier",
+            usage,
+            cost=usage.get("cost_usd"),
+            idempotency_key=idempotency_key,
+        )
 
     def _store_details(self, report: IncidentReport) -> None:
         self.client.merge_incident_details(
