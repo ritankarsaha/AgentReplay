@@ -15,6 +15,14 @@ from .celery_app import celery_app
 from .classifier import classify_run_async
 from .config import get_settings
 from .db import make_engine, make_session_factory
+from .observability import (
+    capture_exception,
+    configure_logging,
+    format_safe_traceback,
+    get_logger,
+)
+
+logger = get_logger("tasks")
 
 
 async def _run(run_id: str) -> None:
@@ -32,11 +40,32 @@ async def _run(run_id: str) -> None:
     trade for a task that fires once per failure, not a hot path.
     """
     settings = get_settings()
+    configure_logging(level=settings.log_level, log_format=settings.log_format)
     engine = make_engine(settings.database_url, ssl_mode=settings.database_ssl_mode)
+    logger.info(
+        "Starting run classification",
+        extra={"event": "classifier.started", "run_id": run_id},
+    )
     try:
         session_factory = make_session_factory(engine)
         async with session_factory() as session:
             await classify_run_async(run_id, session, settings)
+        logger.info(
+            "Completed run classification",
+            extra={"event": "classifier.completed", "run_id": run_id},
+        )
+    except Exception as exc:
+        logger.error(
+            "Run classification failed",
+            extra={
+                "event": "classifier.failed",
+                "run_id": run_id,
+                "error_type": type(exc).__name__,
+                "stack": format_safe_traceback(exc),
+            },
+        )
+        capture_exception(exc)
+        raise
     finally:
         await engine.dispose()
 

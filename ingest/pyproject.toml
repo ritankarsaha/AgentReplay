@@ -31,6 +31,9 @@ dev = [
     "aiosqlite>=0.20",
     "httpx>=0.23",
 ]
+observability = [
+    "sentry-sdk[fastapi]>=2.0",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
