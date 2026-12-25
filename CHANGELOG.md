@@ -24,6 +24,8 @@ All notable changes are documented here. Format based on
 - CI pinned to `ubuntu-24.04` (Python 3.9 is unavailable on `ubuntu-latest`).
 
 ### Fixed
+- Local ingest harness (`controlplane/scripts/_local_ingest.py`) now deletes its temporary
+  directory and stops the subprocess on normal exit and on startup or seeding failure (#57).
 - Dashboard: hourly and daily windows now follow the viewer's IANA timezone, so
   days that cross a daylight-saving change show 23 or 25 hours with no missing
   or duplicated hour (#148).
