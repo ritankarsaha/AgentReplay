@@ -455,3 +455,21 @@ def test_cli_ci_gate_rejects_nonpositive_trials(monkeypatch, capsys, bad_trials)
     assert exit_code == 1
     assert "positive integer" in capsys.readouterr().err
     assert called is False
+
+
+def test_cli_agent_missing_controlplane_extra_prints_install_hint(monkeypatch, capsys):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "controlplane.client" or name.startswith("controlplane."):
+            raise ImportError("No module named 'cryptography'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+    exit_code = cli.main(["agent", "list", "--api-key", "k"])
+    assert exit_code == 1
+    err = capsys.readouterr().err
+    assert "pip install 'agentreplay[controlplane]'" in err

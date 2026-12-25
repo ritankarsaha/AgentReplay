@@ -1,5 +1,9 @@
 """One demo run (beats 1-10) on a throwaway local ingest, optionally kept up for the viewer.
 
+Source-checkout only: `controlplane.scripts` is not shipped in the PyPI
+wheel (`agentreplay[controlplane]` packages client-side governance only).
+Run from a cloned repository checkout:
+
     ingest/.venv/bin/python -m controlplane.scripts.phase3_check               # live Muse Spark
     ingest/.venv/bin/python -m controlplane.scripts.phase3_check --mode replay # from the recording
     ingest/.venv/bin/python -m controlplane.scripts.phase3_check --no-llm      # deterministic parts only
