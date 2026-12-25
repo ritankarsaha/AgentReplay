@@ -28,6 +28,10 @@ class ReplayResult:
     entrypoint_result: Any
 
 
+class EntrypointResolutionError(ValueError):
+    """Raised when `--entrypoint` cannot be parsed, imported, or resolved."""
+
+
 def resolve_entrypoint(spec: str) -> Callable[[], Any]:
     """Resolve a `"module.path:function_name"` spec into a zero-arg callable.
 
@@ -37,11 +41,11 @@ def resolve_entrypoint(spec: str) -> Callable[[], Any]:
     (`examples/resume_bot.py:main`, `examples/langgraph_demo.py:main`) is
     already a zero-arg callable that derives its own input internally, so
     this is the smallest version that unblocks the chunk (CLAUDE.md §10).
-    Raises `ValueError` (not `ImportError`/`AttributeError`) for every
-    failure mode, so the CLI has one exception type to present uniformly.
+    Raises `EntrypointResolutionError` (a `ValueError` subclass) for every
+    failure mode, so callers can treat it uniformly as setup error or ValueError.
     """
     if ":" not in spec:
-        raise ValueError(
+        raise EntrypointResolutionError(
             f"invalid --entrypoint '{spec}': expected 'module.path:function_name' "
             "(e.g. 'examples.langgraph_demo:main')"
         )
@@ -49,13 +53,13 @@ def resolve_entrypoint(spec: str) -> Callable[[], Any]:
     try:
         module = importlib.import_module(module_path)
     except ImportError as exc:
-        raise ValueError(f"could not import module '{module_path}': {exc}") from exc
+        raise EntrypointResolutionError(f"could not import module '{module_path}': {exc}") from exc
 
     func = getattr(module, func_name, None)
     if func is None:
-        raise ValueError(f"module '{module_path}' has no attribute '{func_name}'")
+        raise EntrypointResolutionError(f"module '{module_path}' has no attribute '{func_name}'")
     if not callable(func):
-        raise ValueError(f"'{module_path}:{func_name}' is not callable")
+        raise EntrypointResolutionError(f"'{module_path}:{func_name}' is not callable")
     return func
 
 
