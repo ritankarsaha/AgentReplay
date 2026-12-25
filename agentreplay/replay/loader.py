@@ -51,7 +51,21 @@ def fetch_run(run_id: str, *, endpoint: str, api_key: str, timeout: float = 30.0
             run_id, f"ingest API returned {response.status_code}: {response.text[:200]}"
         )
 
-    return response.json()
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise TraceFetchError(
+            run_id, f"ingest API returned invalid JSON from {url}: {exc}"
+        ) from exc
+
+    if not isinstance(data, dict) or not isinstance(data.get("spans"), list):
+        raise TraceFetchError(
+            run_id,
+            f"ingest API returned an unexpected response shape from {url} "
+            "(expected a JSON object with a 'spans' list)",
+        )
+
+    return data
 
 
 def load_run_from_file(path: Union[str, "Path"]) -> dict:
