@@ -31,6 +31,12 @@ def main() -> int:
     if not math.isfinite(args.prior) or args.prior < 0:
         parser.error("--prior must be a finite nonnegative number")
 
+    if not math.isfinite(args.budget) or args.budget <= 0:
+        parser.error("--budget must be a finite number greater than zero")
+
+    if not math.isfinite(args.prior) or args.prior < 0:
+        parser.error("--prior must be a finite, non-negative number")
+
     entries = ledger.load(args.ledger)
 
     by_purpose = defaultdict(lambda: [0, 0.0])
@@ -53,5 +59,5 @@ def main() -> int:
     return 0
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+    if __name__ == "__main__":
+        sys.exit(main())
