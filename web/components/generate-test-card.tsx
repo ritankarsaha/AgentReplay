@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { FlaskConical, Loader2, ScanSearch } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CodeFile } from "@/components/code-file";
 import type { GenerateTestResult } from "@/lib/api";
+import { statusAnnouncement } from "@/lib/generate-test-status";
 
 type Status = "idle" | "loading" | "error" | "success";
 
@@ -16,6 +17,8 @@ export function GenerateTestCard({ runId }: { runId: string }) {
   const [status, setStatus] = useState<Status>("idle");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [result, setResult] = useState<GenerateTestResult | null>(null);
+  const inputId = useId();
+  const helpId = `${inputId}-help`;
 
   async function handleGenerate() {
     const trimmed = entrypoint.trim();
@@ -63,8 +66,12 @@ export function GenerateTestCard({ runId }: { runId: string }) {
         </p>
 
         <div className="flex flex-col gap-1">
+          <label htmlFor={inputId} className="sr-only">
+            Entrypoint
+          </label>
           <div className="flex flex-wrap items-center gap-2">
             <input
+              id={inputId}
               type="text"
               value={entrypoint}
               onChange={(event) => setEntrypoint(event.target.value)}
@@ -72,6 +79,7 @@ export function GenerateTestCard({ runId }: { runId: string }) {
                 if (event.key === "Enter") handleGenerate();
               }}
               placeholder="examples.langgraph_demo:main"
+              aria-describedby={helpId}
               disabled={status === "loading"}
               className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 sm:min-w-64"
             />
@@ -84,7 +92,7 @@ export function GenerateTestCard({ runId }: { runId: string }) {
               Generate Test
             </Button>
           </div>
-          <span className="text-xs text-muted-foreground">
+          <span id={helpId} className="text-xs text-muted-foreground">
             The Python import path to the function that ran this agent, as{" "}
             <code className="font-mono">module.path:function_name</code> — e.g.{" "}
             <code className="font-mono">examples.langgraph_demo:main</code>. Must be importable
@@ -92,8 +100,15 @@ export function GenerateTestCard({ runId }: { runId: string }) {
           </span>
         </div>
 
+        <div role="status" className="sr-only">
+          {statusAnnouncement(status)}
+        </div>
+
         {status === "error" && errorMessage && (
-          <div className="rounded-sm border border-status-failure/40 bg-status-failure/10 px-2.5 py-1.5 font-mono text-xs text-status-failure">
+          <div
+            role="alert"
+            className="rounded-sm border border-status-failure/40 bg-status-failure/10 px-2.5 py-1.5 font-mono text-xs text-status-failure"
+          >
             {errorMessage}
           </div>
         )}
