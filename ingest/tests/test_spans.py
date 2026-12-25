@@ -315,3 +315,86 @@ def test_span_in_rejects_negative_and_non_finite_duration():
     for bad in (-0.01, -1.0, float("nan"), float("inf"), float("-inf")):
         with pytest.raises(ValidationError):
             SpanIn(**_span(duration_ms=bad))
+
+
+async def test_out_of_order_earlier_batch_updates_started_at_without_regressing_last_seen_at(client):
+    base = datetime(2026, 12, 1, 10, 0, 0, tzinfo=timezone.utc)
+    later_batch = [
+        _span(run_id="run-ooo-1", started_at=base + timedelta(seconds=10)),
+        _span(run_id="run-ooo-1", started_at=base + timedelta(seconds=20)),
+    ]
+    earlier_batch = [
+        _span(run_id="run-ooo-1", started_at=base),
+        _span(run_id="run-ooo-1", started_at=base + timedelta(seconds=5)),
+    ]
+
+    assert (
+        await client.post(
+            "/v1/spans",
+            json={"project_id": TEST_PROJECT_ID, "spans": later_batch},
+            headers=auth_headers(),
+        )
+    ).status_code == 202
+    assert (
+        await client.post(
+            "/v1/spans",
+            json={"project_id": TEST_PROJECT_ID, "spans": earlier_batch},
+            headers=auth_headers(),
+        )
+    ).status_code == 202
+
+    body = (await client.get("/v1/runs/run-ooo-1", headers=auth_headers())).json()
+    started_at = datetime.fromisoformat(body["started_at"]).replace(tzinfo=None)
+    last_seen_at = datetime.fromisoformat(body["last_seen_at"]).replace(tzinfo=None)
+    assert started_at == base.replace(tzinfo=None)
+    assert last_seen_at == (base + timedelta(seconds=20)).replace(tzinfo=None)
+
+
+async def test_interleaved_out_of_order_batches_keep_min_started_and_max_last_seen(client):
+    base = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
+    batches = [
+        [_span(run_id="run-ooo-2", started_at=base + timedelta(seconds=5))],
+        [
+            _span(run_id="run-ooo-2", started_at=base),
+            _span(run_id="run-ooo-2", started_at=base + timedelta(seconds=30)),
+        ],
+        [_span(run_id="run-ooo-2", started_at=base + timedelta(seconds=12))],
+    ]
+
+    for batch in batches:
+        resp = await client.post(
+            "/v1/spans",
+            json={"project_id": TEST_PROJECT_ID, "spans": batch},
+            headers=auth_headers(),
+        )
+        assert resp.status_code == 202
+
+    body = (await client.get("/v1/runs/run-ooo-2", headers=auth_headers())).json()
+    started_at = datetime.fromisoformat(body["started_at"]).replace(tzinfo=None)
+    last_seen_at = datetime.fromisoformat(body["last_seen_at"]).replace(tzinfo=None)
+    assert started_at == base.replace(tzinfo=None)
+    assert last_seen_at == (base + timedelta(seconds=30)).replace(tzinfo=None)
+
+
+async def test_out_of_order_batches_with_mixed_timezone_offsets_compare_utc_instants(client):
+    ist = timezone(timedelta(hours=5, minutes=30))
+    t_early_utc = datetime(2026, 12, 1, 9, 0, 0, tzinfo=timezone.utc)  # 14:30 IST
+    t_late_ist = datetime(2026, 12, 1, 15, 0, 0, tzinfo=ist)  # 09:30 UTC
+
+    # Send 09:30 UTC (as 15:00+05:30) first, then 09:00 UTC second.
+    await client.post(
+        "/v1/spans",
+        json={"project_id": TEST_PROJECT_ID, "spans": [_span(run_id="run-ooo-tz", started_at=t_late_ist)]},
+        headers=auth_headers(),
+    )
+    await client.post(
+        "/v1/spans",
+        json={"project_id": TEST_PROJECT_ID, "spans": [_span(run_id="run-ooo-tz", started_at=t_early_utc)]},
+        headers=auth_headers(),
+    )
+
+    body = (await client.get("/v1/runs/run-ooo-tz", headers=auth_headers())).json()
+    started_at = datetime.fromisoformat(body["started_at"]).replace(tzinfo=None)
+    last_seen_at = datetime.fromisoformat(body["last_seen_at"]).replace(tzinfo=None)
+    assert started_at == t_early_utc.replace(tzinfo=None)
+    assert last_seen_at == t_late_ist.astimezone(timezone.utc).replace(tzinfo=None)
