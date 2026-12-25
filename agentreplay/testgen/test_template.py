@@ -159,5 +159,5 @@ def write_test_module(source: str, path: Union[str, Path]) -> Path:
     file_path = Path(path)
     file_path.parent.mkdir(parents=True, exist_ok=True)
     warn_if_overwriting_different_content(file_path, source)
-    file_path.write_text(source)
+    file_path.write_text(source, encoding="utf-8")
     return file_path

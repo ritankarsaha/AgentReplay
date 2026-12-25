@@ -68,7 +68,7 @@ def load_run_from_file(path: Union[str, "Path"]) -> dict:
     label = str(file_path)
 
     try:
-        text = file_path.read_text()
+        text = file_path.read_text(encoding="utf-8")
     except OSError as exc:
         raise TraceFetchError(label, f"could not read trace file '{file_path}': {exc}") from exc
 

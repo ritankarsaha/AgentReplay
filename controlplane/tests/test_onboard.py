@@ -70,8 +70,11 @@ def test_key_is_generated_once_with_private_permissions(env):
     assert a == b
     from controlplane.onboard import keys_dir
 
-    mode = stat.S_IMODE(os.stat(keys_dir() / "bot.json").st_mode)
-    assert mode == 0o600
+    key_path = keys_dir() / "bot.json"
+    assert key_path.is_file()
+    if os.name != "nt":
+        mode = stat.S_IMODE(os.stat(key_path).st_mode)
+        assert mode == 0o600
 
 
 def test_key_from_env_wins(env, monkeypatch):

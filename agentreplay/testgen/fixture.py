@@ -117,7 +117,7 @@ def write_fixture_module(data: FixtureData, path: Union[str, Path]) -> Path:
     file_path.parent.mkdir(parents=True, exist_ok=True)
     source = render_fixture_module(data)
     warn_if_overwriting_different_content(file_path, source)
-    file_path.write_text(source)
+    file_path.write_text(source, encoding="utf-8")
     return file_path
 
 

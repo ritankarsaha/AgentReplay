@@ -53,7 +53,7 @@ class Ledger:
             self._entries.append(entry)
             if self._path is not None:
                 self._path.parent.mkdir(parents=True, exist_ok=True)
-                with self._path.open("a") as handle:
+                with self._path.open("a", encoding="utf-8") as handle:
                     handle.write(json.dumps(asdict(entry)) + "\n")
         return entry
 
@@ -92,4 +92,4 @@ def load(path: str) -> List[Entry]:
     file = Path(path)
     if not file.exists():
         return []
-    return [Entry(**json.loads(line)) for line in file.read_text().splitlines() if line.strip()]
+    return [Entry(**json.loads(line)) for line in file.read_text(encoding="utf-8").splitlines() if line.strip()]
