@@ -52,3 +52,6 @@ node_modules/
 *.db
 *.pem
 *.key
+
+# Built documentation site (mkdocs build)
+site/

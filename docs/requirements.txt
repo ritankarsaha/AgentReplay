@@ -1,0 +1,7 @@
+# Docs build dependencies. The docs build also installs the SDK and the ingest API
+# (see .github/workflows/docs.yml) so the API references are generated from source.
+mkdocs>=1.6,<2
+mkdocs-material>=9.5,<10
+mkdocstrings[python]>=0.26
+mkdocs-gen-files>=0.5
+mike>=2.1

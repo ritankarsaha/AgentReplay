@@ -74,10 +74,21 @@ Checklist:
 
 - [ ] One logical change per PR; keep diffs focused and small where you can.
 - [ ] Tests added or updated. Bug fixes include a test that fails without the fix.
-- [ ] Docs updated (README / QUICKSTART / docstrings) if behaviour changed.
+- [ ] Docs updated (README / QUICKSTART / `docs/` / docstrings) if behaviour changed.
 - [ ] No secrets, tokens, real traces or personal data in code, tests or fixtures.
 - [ ] Commits signed off (`git commit -s`) and messages follow Conventional
       Commits (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, `refactor:`).
+
+## Working on the docs
+
+The documentation site lives in `docs/` and is built with MkDocs Material. Preview it with
+`mkdocs serve`; CI builds it with warnings as errors and **runs every code sample**. See
+[docs/contributing-docs.md](docs/contributing-docs.md) for the full workflow.
+
+```bash
+pip install -e ".[dev]" "./ingest[dev]" -r docs/requirements.txt
+python docs/scripts/check_samples.py && mkdocs build --strict
+```
 
 ## Pull request flow
 
