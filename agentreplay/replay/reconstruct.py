@@ -10,6 +10,7 @@ on the *same* SDK class — so a replayed response is a real
 
 from __future__ import annotations
 
+import warnings
 from typing import Any, Callable, Dict, Optional
 
 
@@ -59,5 +60,11 @@ def reconstruct_response(call_site: str, output: Optional[Any]) -> Any:
         return output
     try:
         return builder(output)
-    except Exception:
+    except Exception as exc:
+        warnings.warn(
+            f"agentreplay: could not rebuild the {call_site} response "
+            f"({type(exc).__name__}); returning the raw recorded dict",
+            RuntimeWarning,
+            stacklevel=2,
+        )
         return output
