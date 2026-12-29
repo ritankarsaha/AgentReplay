@@ -7,6 +7,9 @@ All notable changes are documented here. Format based on
 ## [Unreleased]
 
 ### Added
+- SDK / Replay: explicit, opt-in tool sandbox mode (`@agentreplay.tool(sandbox=True)`,
+  `SandboxConfig`, `agentreplay replay --sandbox-config`) with production-endpoint
+  and SSRF guards plus separate redacted sandbox recordings (#157).
 - Cursor pagination across ingest list endpoints (`runs`, `runs/{id}/spans`, `incidents`,
   `filings`, `model-runs`, `regression-cases`, `results`, `auth-events`, `trust/history`)
   with composite keyset indexes, consistent `{"items", "next_cursor", "total_count"}`

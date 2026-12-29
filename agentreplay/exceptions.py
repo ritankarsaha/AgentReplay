@@ -98,3 +98,15 @@ class ScopeViolation(AgentReplayError):
         self.reason = reason
         self.decision = decision or {}
         super().__init__(f"ScopeViolation on '{tool}' [{rule}]: {reason}")
+
+
+class SandboxError(ReplayError):
+    """Base exception for tool sandbox replay safety and configuration errors."""
+
+
+class SandboxConfigurationError(SandboxError):
+    """Raised when sandbox replay is misconfigured or missing an explicit declaration."""
+
+
+class ProductionEndpointError(SandboxError):
+    """Raised when a sandbox target or environment resembles production or an unsafe endpoint."""

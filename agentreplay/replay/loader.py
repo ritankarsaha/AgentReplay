@@ -17,6 +17,7 @@ from typing import Union
 
 import httpx
 
+from ..sandbox import SANDBOX_RECORDING_KIND
 from .exceptions import TraceFetchError
 
 RUNS_PATH = "/v1/runs"
@@ -82,6 +83,13 @@ def load_run_from_file(path: Union[str, "Path"]) -> dict:
             label,
             f"'{file_path}' is missing the required 'spans' key "
             "(expected the same shape as GET /v1/runs/{run_id})",
+        )
+
+    if data.get("kind") == SANDBOX_RECORDING_KIND:
+        raise TraceFetchError(
+            label,
+            f"'{file_path}' is a sandbox recording ({SANDBOX_RECORDING_KIND}), "
+            "not a production trace",
         )
 
     return data

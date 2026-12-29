@@ -60,9 +60,10 @@ from .redaction import scan_trace
 from .regression.ci import run_gate, render_markdown_report
 from .regression.gate import Verdict
 from .regression.runner import validate_trials
-from .replay.exceptions import ReplayDivergence, ReplayedError, TraceFetchError
+from .replay.exceptions import ReplayDivergence, ReplayedError, SandboxError, TraceFetchError
 from .replay.loader import fetch_run, load_run_from_file
 from .replay.runner import replay_run, replay_run_from_file
+from .sandbox import SandboxConfig
 from .testgen.fixture import generate_fixture, generate_fixture_from_file
 from .doctor import check_entrypoint, detect_frameworks, run_doctor
 from .testgen.generate import generate_test, generate_test_from_file
@@ -153,6 +154,22 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     replay_parser.add_argument(
         "--timeout", type=float, default=30.0, help="HTTP timeout in seconds (default: 30)"
+    )
+    replay_parser.add_argument(
+        "--sandbox-config",
+        default=None,
+        help="Path to a JSON sandbox config file declaring non-production targets for opted-in tools",
+    )
+    replay_parser.add_argument(
+        "--sandbox-tool",
+        action="append",
+        default=None,
+        help="Opted-in tool name to run against the declared sandbox (may be repeated)",
+    )
+    replay_parser.add_argument(
+        "--sandbox-output",
+        default=None,
+        help="Path to write the separate sandbox recording JSON file (never mixed with the source trace)",
     )
 
     fixture_parser = subparsers.add_parser(
@@ -315,6 +332,11 @@ def _present_result(result) -> int:  # type: ignore[no-untyped-def]
             "  (the entrypoint didn't take every code path the recording covered — "
             "not necessarily an error, but worth checking)"
         )
+    if getattr(result.session, "sandbox", None) is not None:
+        sandbox_count = len(result.session.sandbox_spans)
+        print(f"agentreplay: sandbox executed {sandbox_count} tool call(s).")
+        if getattr(result, "sandbox_output_path", None) is not None:
+            print(f"agentreplay: wrote separate sandbox recording to {result.sandbox_output_path}.")
     return 0
 
 
@@ -326,10 +348,32 @@ def _cmd_replay(args: argparse.Namespace) -> int:
         print("error: provide either a run_id or --file", file=sys.stderr)
         return 1
 
+    sandbox_config_path = getattr(args, "sandbox_config", None)
+    sandbox_tools = getattr(args, "sandbox_tool", None)
+    sandbox_output = getattr(args, "sandbox_output", None)
+    if (sandbox_tools is not None or sandbox_output is not None) and not sandbox_config_path:
+        print(
+            "error: --sandbox-tool and --sandbox-output require --sandbox-config",
+            file=sys.stderr,
+        )
+        return 1
+
+    sandbox_kwargs: dict = {}
+    if sandbox_config_path:
+        try:
+            sandbox_kwargs["sandbox"] = SandboxConfig.from_file(sandbox_config_path)
+        except SandboxError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        if sandbox_tools is not None:
+            sandbox_kwargs["sandbox_tools"] = sandbox_tools
+        if sandbox_output is not None:
+            sandbox_kwargs["sandbox_output"] = sandbox_output
+
     try:
         if args.file:
             print(f"agentreplay: loading trace from {args.file} ...")
-            result = replay_run_from_file(args.file, args.entrypoint)
+            result = replay_run_from_file(args.file, args.entrypoint, **sandbox_kwargs)
         else:
             endpoint = args.endpoint or os.environ.get("AGENTREPLAY_ENDPOINT", DEFAULT_ENDPOINT)
             api_key = args.api_key or os.environ.get("AGENTREPLAY_API_KEY")
@@ -346,7 +390,11 @@ def _cmd_replay(args: argparse.Namespace) -> int:
                 endpoint=endpoint,
                 api_key=api_key,
                 timeout=args.timeout,
+                **sandbox_kwargs,
             )
+    except SandboxError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     except TraceFetchError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
