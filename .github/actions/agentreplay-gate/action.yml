@@ -29,10 +29,34 @@ inputs:
     description: "Whether to post the verdict table as a sticky PR comment"
     required: false
     default: "true"
+  models:
+    description: "Optional comma-separated models for ensemble fragility evaluation"
+    required: false
+    default: ""
+  current-model:
+    description: "Optional primary/current model name when evaluating an ensemble"
+    required: false
+    default: ""
+  max-calls:
+    description: "Optional maximum live trial/LLM calls per gate run"
+    required: false
+    default: ""
+  max-budget:
+    description: "Optional maximum USD spend per gate run"
+    required: false
+    default: ""
+  cache-dir:
+    description: "Optional directory to cache unchanged ensemble case results"
+    required: false
+    default: ""
+  fail-on-fragile:
+    description: "Whether fragile cases should fail the gate (false by default)"
+    required: false
+    default: "false"
 
 outputs:
   verdict:
-    description: "Overall gate verdict: pass | warn | fail | insufficient_evidence"
+    description: "Overall gate verdict: pass | warn | fragile | fail | insufficient_evidence"
     value: ${{ steps.gate.outputs.verdict }}
   report-path:
     description: "Path to the rendered Markdown report"
@@ -60,17 +84,46 @@ runs:
         AGENTREPLAY_API_KEY: ${{ inputs.api-key }}
       run: |
         set +e
-        agentreplay ci gate --trials "${{ inputs.trials }}" \
-          --agent-version "${{ github.sha }}" \
+        args=(
+          ci gate
+          --trials "${{ inputs.trials }}"
+          --agent-version "${{ github.sha }}"
           --output agentreplay-gate-report.md
+        )
+        if [ -n "${{ inputs.models }}" ]; then
+          args+=(--models "${{ inputs.models }}")
+        fi
+        if [ -n "${{ inputs.current-model }}" ]; then
+          args+=(--current-model "${{ inputs.current-model }}")
+        fi
+        if [ -n "${{ inputs.max-calls }}" ]; then
+          args+=(--max-calls "${{ inputs.max-calls }}")
+        fi
+        if [ -n "${{ inputs.max-budget }}" ]; then
+          args+=(--max-budget "${{ inputs.max-budget }}")
+        fi
+        if [ -n "${{ inputs.cache-dir }}" ]; then
+          args+=(--cache-dir "${{ inputs.cache-dir }}")
+        fi
+        if [ "${{ inputs.fail-on-fragile }}" = "true" ]; then
+          args+=(--fail-on-fragile)
+        fi
+        agentreplay "${args[@]}"
         exit_code=$?
         set -e
 
         verdict="unknown"
-        if grep -qo '`fail`' agentreplay-gate-report.md; then verdict="fail"; fi
-        if grep -qo '`warn`' agentreplay-gate-report.md; then verdict="warn"; fi
-        if grep -qo '`insufficient_evidence`' agentreplay-gate-report.md; then verdict="insufficient_evidence"; fi
-        if grep -qo '`pass`' agentreplay-gate-report.md; then verdict="pass"; fi
+        if grep -qo '`fail`' agentreplay-gate-report.md; then
+          verdict="fail"
+        elif grep -qo '`fragile`' agentreplay-gate-report.md; then
+          verdict="fragile"
+        elif grep -qo '`warn`' agentreplay-gate-report.md; then
+          verdict="warn"
+        elif grep -qo '`insufficient_evidence`' agentreplay-gate-report.md; then
+          verdict="insufficient_evidence"
+        elif grep -qo '`pass`' agentreplay-gate-report.md; then
+          verdict="pass"
+        fi
 
         {
           echo "verdict=$verdict"
