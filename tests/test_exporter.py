@@ -358,3 +358,61 @@ def test_exporter_rejects_invalid_flush_interval_before_building_client(monkeypa
         BackgroundExporter(config, flush_interval=bad_interval)
 
     assert client_built is False
+
+
+
+def test_flush_splits_batches_by_encoded_request_body_size():
+    transport = RecordingTransport()
+    collector = SpanCollector()
+    spans = [
+        _make_span(id="span-1", input={"text": "é" * 300}),
+        _make_span(id="span-2", input={"text": "é" * 300}),
+        _make_span(id="span-3", input={"text": "é" * 300}),
+    ]
+    for span in spans:
+        collector.add(span)
+
+    config = Config(api_key="key", project_id="proj", enabled=True)
+    one_span_limit = max(
+        len(exporter_module._build_request_body(config, [span]))
+        for span in spans
+    )
+    client = httpx.Client(
+        base_url="http://agentreplay.test",
+        transport=transport,
+    )
+    exp = BackgroundExporter(
+        config,
+        collector=collector,
+        client=client,
+        max_body_size_bytes=one_span_limit,
+    )
+
+    exp.flush()
+
+    assert collector.get_all() == []
+    assert len(transport.requests) == 3
+    sent_ids = []
+    for request in transport.requests:
+        assert len(request.content) <= one_span_limit
+        body = json.loads(request.content)
+        assert isinstance(body["spans"][0], dict)
+        sent_ids.extend(span["id"] for span in body["spans"])
+    assert sent_ids == ["span-1", "span-2", "span-3"]
+
+
+def test_exporter_rejects_invalid_body_size_before_building_client(monkeypatch):
+    client_built = False
+
+    def _forbid_build_client(config):
+        nonlocal client_built
+        client_built = True
+        raise AssertionError("_build_client should not be called")
+
+    monkeypatch.setattr(exporter_module, "_build_client", _forbid_build_client)
+
+    config = Config(api_key="key", enabled=True)
+    with pytest.raises(ConfigurationError, match="max_body_size_bytes"):
+        BackgroundExporter(config, max_body_size_bytes=0)
+
+    assert client_built is False
