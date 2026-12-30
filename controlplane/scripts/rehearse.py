@@ -35,6 +35,9 @@ def main() -> int:
     parser.add_argument("--no-llm", action="store_true", help="skip every model-written beat")
     parser.add_argument("--quiet", action="store_true", help="print only the summary")
     args = parser.parse_args()
+   
+    if args.runs < 1:
+        parser.error("--runs must be at least 1")
 
     if args.mode == "record" and args.runs != 1:
         parser.error("--mode record takes exactly one run")

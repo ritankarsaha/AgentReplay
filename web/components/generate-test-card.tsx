@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { FlaskConical, Loader2, ScanSearch } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -16,7 +16,8 @@ export function GenerateTestCard({ runId }: { runId: string }) {
   const [status, setStatus] = useState<Status>("idle");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [result, setResult] = useState<GenerateTestResult | null>(null);
-
+const inputId = useId();
+const helpId = useId();
   async function handleGenerate() {
     const trimmed = entrypoint.trim();
     if (!trimmed || status === "loading") return;
@@ -63,8 +64,14 @@ export function GenerateTestCard({ runId }: { runId: string }) {
         </p>
 
         <div className="flex flex-col gap-1">
+          <label htmlFor={inputId} className="text-xs font-medium text-foreground">
+            Entrypoint
+          </label>
           <div className="flex flex-wrap items-center gap-2">
             <input
+            id={inputId}
+            aria-describedby={helpId}
+            aria-invalid={status === "error"}
               type="text"
               value={entrypoint}
               onChange={(event) => setEntrypoint(event.target.value)}
@@ -84,16 +91,24 @@ export function GenerateTestCard({ runId }: { runId: string }) {
               Generate Test
             </Button>
           </div>
-          <span className="text-xs text-muted-foreground">
+          <span 
+          id={helpId}
+          className="text-xs text-muted-foreground">
             The Python import path to the function that ran this agent, as{" "}
             <code className="font-mono">module.path:function_name</code> — e.g.{" "}
             <code className="font-mono">examples.langgraph_demo:main</code>. Must be importable
             from wherever <code className="font-mono">pytest</code> will run.
           </span>
         </div>
+        <div role="status" aria-live="polite" className="sr-only">
+          {status === "loading" && "Generating test file..."}
+          {status === "success" && "Test file generated successfully."}
+        </div>
 
         {status === "error" && errorMessage && (
-          <div className="rounded-sm border border-status-failure/40 bg-status-failure/10 px-2.5 py-1.5 font-mono text-xs text-status-failure">
+          <div 
+          role="alert"
+          className="rounded-sm border border-status-failure/40 bg-status-failure/10 px-2.5 py-1.5 font-mono text-xs text-status-failure">
             {errorMessage}
           </div>
         )}
