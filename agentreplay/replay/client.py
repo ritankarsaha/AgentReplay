@@ -28,7 +28,7 @@ from ..patching import genai_patch
 from ..sandbox import SandboxConfig, SandboxSession, SandboxSpan
 from .exceptions import ReplayDivergence, ReplayedError, ReplayError, SandboxConfigurationError
 from .init_guard import suppress_live_init
-from . import genai as genai_replay
+from . import genai as genai_replay, mistral as mistral_replay
 from .reconstruct import reconstruct_response
 from .store import RecordedCall, RecordedRun
 
@@ -199,6 +199,20 @@ def patch_for_replay(run: RecordedRun) -> None:
             key = f"google.genai.models.{class_name}.{method_name}"
             _saved[key] = (cls, method_name, original)
             setattr(cls, method_name, genai_replay.wrap(call_site, run, is_async, _resolve_call))
+
+    # Mistral 2.x exposes synchronous and asynchronous methods on one Chat class.
+    try:
+        from mistralai.client.chat import Chat
+    except ImportError:
+        pass
+    else:
+        for method, (call_site, is_async) in mistral_replay.mistral_patch.METHODS.items():
+            original = getattr(Chat, method, None)
+            if not callable(original):
+                continue
+            key = f"mistralai.client.chat.Chat.{method}"
+            _saved[key] = (Chat, method, original)
+            setattr(Chat, method, mistral_replay.wrap(call_site, is_async, run, _resolve_call))
 
     for module_path, func_name, call_site, is_async in _MODULE_REPLAY_TARGETS:
         try:
