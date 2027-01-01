@@ -10,6 +10,7 @@ _TYPE_KEY = "__agentreplay_type__"
 _VALUE_KEY = "value"
 
 _DECODERS = {
+    "dict": lambda raw: {from_typed_json(k): from_typed_json(v) for k, v in raw},
     "tuple": lambda raw: tuple(from_typed_json(v) for v in raw),
     "set": lambda raw: set(from_typed_json(v) for v in raw),
     "frozenset": lambda raw: frozenset(from_typed_json(v) for v in raw),
@@ -27,10 +28,31 @@ def _tag(type_name: str, value: Any) -> dict:
     return {_TYPE_KEY: type_name, _VALUE_KEY: value}
 
 
-def to_typed_json(value: Any) -> Any:
+def _typed_key(key: Any) -> Any:
+    """`to_typed_json` for a dict key, which must decode to something hashable.
 
+    A frozen model is hashable but decodes to a dict, so it falls back to its
+    `str` like any other value this module has no encoding for.
+    """
+    encoded = to_typed_json(key)
+    try:
+        hash(from_typed_json(encoded))
+    except TypeError:
+        return _tag("str_fallback", str(key))
+    return encoded
+
+
+def to_typed_json(value: Any) -> Any:
+    """Encode `value` as JSON-safe data that `from_typed_json` can restore.
+
+    JSON object keys are always strings, so a dict with any other key (1,
+    `("a", 2)`, None) is written as a tagged list of `[key, value]` pairs. A
+    dict whose keys are all strings stays a plain object.
+    """
     if isinstance(value, dict):
-        return {k: to_typed_json(v) for k, v in value.items()}
+        if all(isinstance(k, str) for k in value):
+            return {k: to_typed_json(v) for k, v in value.items()}
+        return _tag("dict", [[_typed_key(k), to_typed_json(v)] for k, v in value.items()])
     if isinstance(value, list):
         return [to_typed_json(v) for v in value]
     if value is None or isinstance(value, (str, int, float, bool)):

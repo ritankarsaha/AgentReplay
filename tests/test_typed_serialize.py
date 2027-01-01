@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
 
@@ -142,3 +143,46 @@ def test_does_not_mutate_fingerprint_relevant_input_shape():
     source = inspect.getsource(_build_tool_payload)
     assert "to_typed_json" not in source
     assert "safe_serialize" in source
+
+
+def _through_json(value):
+    return from_typed_json(json.loads(json.dumps(to_typed_json(value))))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {1: "int", "1": "str"},
+        {("a", 2): "tuple", (("nested", 1), frozenset({3})): "nested tuple"},
+        {"outer": {1: {2: [{3: (4, 5)}]}}},
+        {None: 0, 2.5: 1, date(2026, 1, 2): 2, b"raw": 3, Decimal("1.10"): 4},
+    ],
+)
+def test_non_string_dict_keys_survive_json(value):
+    restored = _through_json(value)
+    assert restored == value
+    assert [type(key) for key in restored] == [type(key) for key in value]
+
+
+def test_bool_dict_keys_stay_bools():
+    restored = _through_json({True: "yes", False: "no"})
+    assert list(restored) == [True, False]
+    assert all(isinstance(key, bool) for key in restored)
+
+
+def test_string_keyed_dicts_keep_their_recorded_shape():
+    value = {"id": 1, "nested": {"1": "a"}}
+    assert to_typed_json(value) == value
+    # As an existing trace holds it, from before other keys had an encoding.
+    assert from_typed_json({"1": {"2": [1]}}) == {"1": {"2": [1]}}
+
+
+def test_a_key_that_would_decode_unhashable_falls_back_to_its_string():
+    class FrozenModel:
+        def model_dump(self):
+            return {"id": 1}
+
+        def __str__(self):
+            return "FrozenModel(id=1)"
+
+    assert _through_json({FrozenModel(): "x"}) == {"FrozenModel(id=1)": "x"}
