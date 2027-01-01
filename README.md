@@ -10,7 +10,8 @@ production failure → deterministic replay → regression test → CI gate
 ```
 
 - **Record** - one `agentreplay.init()` call patches the Anthropic and OpenAI
-  clients (and anything OpenAI-compatible, e.g. NVIDIA NIM). No framework
+  clients (and anything OpenAI-compatible, e.g. NVIDIA NIM), plus optional Google
+  GenAI, Mistral and AWS Bedrock Runtime adapters. No framework
   lock-in; a LangGraph adapter adds node-level structure.
 - **Diagnose** - failed runs are classified against the MAST failure taxonomy
   with a diagnosis and the culprit span highlighted in the dashboard.
@@ -60,10 +61,13 @@ review. See [NOTICE](NOTICE).
 ## Status
 
 Early alpha. The record → classify → replay → generate-test → CI-gate loop works
-end to end. Known limits: streaming responses are recorded as a placeholder
-(not assembled) and it is Python only. Recorded automatically: Anthropic, OpenAI
-(and compatible servers such as NIM), LiteLLM, LangChain/LangGraph tools, CrewAI
-tools, plus Claude Code sessions via hooks; see QUICKSTART for the exact coverage.
+end to end. It is Python only. Native Google GenAI, Mistral and AWS Bedrock
+Runtime generation adapters capture observed stream chunks for offline replay;
+legacy Anthropic/OpenAI/LiteLLM streams remain placeholder-only. See
+[QUICKSTART](QUICKSTART.md#frameworks-what-init-records-without-code-changes)
+for optional installs, exact method coverage, and limits for incomplete streams.
+Recorded automatically: Anthropic, OpenAI (including NIM), LiteLLM, supported native
+provider calls, LangChain/LangGraph tools, CrewAI tools, and Claude Code via hooks.
 
 ## Contributing
 

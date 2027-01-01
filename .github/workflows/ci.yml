@@ -36,7 +36,7 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: pyproject.toml
-      - run: pip install -e ".[dev]"
+      - run: pip install -e ".[dev,genai,mistral,bedrock]"
       # testpaths in pyproject.toml covers tests/ and controlplane/tests/.
       - run: pytest -q
 
