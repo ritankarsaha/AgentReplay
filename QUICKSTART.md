@@ -8,7 +8,7 @@ API key immediately: only a hash is stored, so it can't be shown again (you can
 rotate it any time, which invalidates the old one).
 
 ```bash
-pip install agentreplay          # extras: agentreplay[anthropic], [openai], [langgraph]
+pip install agentreplay          # extras: [anthropic], [openai], [genai], [mistral], [bedrock], [langgraph]
 export AGENTREPLAY_API_KEY=ar_...
 # Only if you self-host or aren't using the default hosted API:
 # export AGENTREPLAY_ENDPOINT=https://your-ingest.example.com
@@ -33,7 +33,7 @@ agentreplay.init(run_window="hour")   # or AGENTREPLAY_RUN_WINDOW=hour
 
 ```python
 import agentreplay
-agentreplay.init()   # patches anthropic / openai clients that are installed
+agentreplay.init()   # patches supported installed provider clients
 ```
 
 Call it once, before you create your LLM clients' first request. Spans are
@@ -64,6 +64,9 @@ installed in your environment and to check that replay can import your entrypoin
 |---|---|---|
 | `anthropic`, `openai` (incl. NVIDIA NIM / any OpenAI-compatible server) | every LLM call | `@agentreplay.tool` on your tool functions |
 | `litellm` | `completion` / `acompletion` | `@agentreplay.tool` on tools |
+| Google GenAI 1.x (`agentreplay[genai]`) | `models.generate_content` and `models.generate_content_stream` (sync and async); captured chunks reconstruct native response types | `@agentreplay.tool` on tools |
+| Mistral 2.x (`agentreplay[mistral]`, Python 3.10+) | `chat.complete`, `chat.complete_async`, `chat.stream`, `chat.stream_async`; captured chunks reconstruct native events | `@agentreplay.tool` on tools |
+| AWS Bedrock Runtime (`agentreplay[bedrock]`) | boto3 and aiobotocore `converse`, `converse_stream`, `invoke_model_with_response_stream` (in-memory request body) | `@agentreplay.tool` on tools |
 | LangChain / LangGraph | every `BaseTool` run (tool spans, replay-mockable) | the callback handler below, for node spans |
 | CrewAI | every tool an agent runs; LLM calls via the provider SDK / LiteLLM | nothing. Call `init()` **before** building the Crew |
 | OpenAI Agents SDK | LLM calls | `@function_tool` **over** `@agentreplay.tool` |
@@ -71,6 +74,42 @@ installed in your environment and to check that replay can import your entrypoin
 Call `agentreplay.init()` before the first LLM client call. Code that did
 `from litellm import completion` before `init()` keeps the unpatched function.
 Don't both auto-wrap and hand-decorate the same LangChain/CrewAI tool (you'd get two spans).
+
+#### Native provider extras and replay limits
+
+Each provider uses the same request normalization in recording and strict
+replay, with a separate call site for streaming. The native SDKs are optional;
+install only the extras you use:
+
+```bash
+pip install 'agentreplay[genai]'
+pip install 'agentreplay[mistral]'  # Python 3.10+, Mistral SDK 2.x
+pip install 'agentreplay[bedrock]'  # boto3 plus aiobotocore
+```
+
+The new adapters capture chunks lazily as consumed, up to bounded byte/chunk
+budgets; consume streams to exhaustion to record a complete response. Early
+closure/cancellation, oversized captures, and ambiguous or unsupported payloads
+are not replayed as successful completions. A recorded provider error is
+replayed as `ReplayedError`; partial chunks before an observed stream error
+can be replayed, but errors are not reconstructed as native HTTP exceptions.
+Legacy Anthropic/OpenAI/LiteLLM stream handling is unchanged.
+
+Only the listed generation methods are covered. Google GenAI file, embedding
+and other unrelated APIs, and non-chat Mistral APIs are not instrumented; wrap
+external tools or avoid unrecorded calls during replay. Bedrock Runtime
+`invoke_model` (raw response body), arbitrary file-backed request bodies and
+other Runtime operations are not supported for replay; non-Runtime boto
+services are unaffected. Cohere is not part of these adapters.
+
+Transport credentials/headers are excluded from captured inputs. Google GenAI
+HTTP extra-body options are fingerprinted rather than retained. Bedrock HTTP
+response headers are cleared from trace/replayed metadata, leaving the real
+live response untouched. Provider error records keep safe type/status rather
+than raw response bodies; the existing redaction hook still runs on captured
+content and errors. As with other tools, prompts and outputs may nevertheless
+contain sensitive user data: configure `redact=` as appropriate.
+
 
 ### Offline CrewAI example
 
@@ -339,4 +378,4 @@ to copy: two lines of AgentReplay in an otherwise ordinary agent.
 | `API key was rejected` on stderr | Key mistyped or rotated — rotate again on the Projects page |
 | `429` in stderr | You hit a rate limit; batches are dropped, not retried (v1) |
 | Generated test is red with `ConfigurationError` | Fixed in this version: tests no longer need credentials, upgrade the SDK |
-| Streaming calls show no output | Known limitation: streaming is recorded as a placeholder |
+| Streaming calls show no output | Anthropic/OpenAI/LiteLLM streams remain placeholder-only. New native provider streams must be consumed to exhaustion and remain within capture limits. |

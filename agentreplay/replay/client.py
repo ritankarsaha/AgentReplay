@@ -24,11 +24,13 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 from .. import _state
 from ..fingerprint import compute_fingerprint
 from ..patching.common import build_request_payload
+from ..patching import genai_patch
 from ..sandbox import SandboxConfig, SandboxSession, SandboxSpan
 from .exceptions import ReplayDivergence, ReplayedError, ReplayError, SandboxConfigurationError
 from .init_guard import suppress_live_init
+from . import bedrock as bedrock_replay, genai as genai_replay, mistral as mistral_replay
 from .reconstruct import reconstruct_response
-from .store import RecordedRun
+from .store import RecordedCall, RecordedRun
 
 
 @dataclass
@@ -103,15 +105,7 @@ def is_active() -> bool:
     return _active
 
 
-def _resolve_or_raise(run: RecordedRun, call_site: str, kwargs: dict) -> Any:
-    if kwargs.get("stream"):
-        raise ReplayError(
-            f"cannot replay a streaming call at '{call_site}': agentreplay only "
-            "records an assembled-output placeholder for streaming requests in "
-            "v1 (CLAUDE.md §3.4); full chunk capture/replay is a Weeks 2-4 item."
-        )
-
-    request_payload = build_request_payload(kwargs)
+def _resolve_call(run: RecordedRun, call_site: str, request_payload: dict) -> RecordedCall:
     call = run.resolve(call_site, request_payload)
     if call is None:
         raise ReplayDivergence(
@@ -123,6 +117,18 @@ def _resolve_or_raise(run: RecordedRun, call_site: str, kwargs: dict) -> Any:
                 run.next_request(call_site) if run.strict else run.last_request(call_site)
             ),
         )
+    return call
+
+
+def _resolve_or_raise(run: RecordedRun, call_site: str, kwargs: dict) -> Any:
+    if kwargs.get("stream"):
+        raise ReplayError(
+            f"cannot replay a streaming call at '{call_site}': agentreplay only "
+            "records an assembled-output placeholder for streaming requests in "
+            "v1 (CLAUDE.md §3.4); full chunk capture/replay is a Weeks 2-4 item."
+        )
+
+    call = _resolve_call(run, call_site, build_request_payload(kwargs))
     if call.error is not None:
         raise ReplayedError(call.error)
     return reconstruct_response(call_site, call.output)
@@ -179,6 +185,35 @@ def patch_for_replay(run: RecordedRun) -> None:
         wrapper = _wrap_async(call_site, run) if is_async else _wrap_sync(call_site, run)
         setattr(cls, method_name, wrapper)
 
+    # Provider-specific request normalization and captured stream reconstruction.
+    try:
+        from google.genai import models as genai_models
+    except ImportError:
+        pass
+    else:
+        for class_name, method_name, call_site, is_async in genai_patch.TARGETS:
+            cls = getattr(genai_models, class_name, None)
+            original = getattr(cls, method_name, None)
+            if not callable(original):
+                continue
+            key = f"google.genai.models.{class_name}.{method_name}"
+            _saved[key] = (cls, method_name, original)
+            setattr(cls, method_name, genai_replay.wrap(call_site, run, is_async, _resolve_call))
+
+    # Mistral 2.x exposes synchronous and asynchronous methods on one Chat class.
+    try:
+        from mistralai.client.chat import Chat
+    except ImportError:
+        pass
+    else:
+        for method, (call_site, is_async) in mistral_replay.mistral_patch.METHODS.items():
+            original = getattr(Chat, method, None)
+            if not callable(original):
+                continue
+            key = f"mistralai.client.chat.Chat.{method}"
+            _saved[key] = (Chat, method, original)
+            setattr(Chat, method, mistral_replay.wrap(call_site, is_async, run, _resolve_call))
+
     for module_path, func_name, call_site, is_async in _MODULE_REPLAY_TARGETS:
         try:
             module = importlib.import_module(module_path)
@@ -190,6 +225,7 @@ def patch_for_replay(run: RecordedRun) -> None:
         _saved[key] = (module, func_name, getattr(module, func_name))
         inner = _wrap_async(call_site, run) if is_async else _wrap_sync(call_site, run)
         setattr(module, func_name, _unbound(inner))
+    bedrock_replay.install_replay(run, _resolve_call, _saved)
     _active = True
 
 

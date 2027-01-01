@@ -28,12 +28,15 @@ except ImportError:
 
 
 def _unpatch_optional_frameworks() -> None:
-    """litellm / LangChain / CrewAI patches are module-level too: undo them between tests."""
+    """Undo optional provider and framework patches between tests."""
     from agentreplay.adapters import crewai as crewai_adapter
     from agentreplay.adapters import langchain as langchain_adapter
-    from agentreplay.patching import litellm_patch
+    from agentreplay.patching import bedrock_patch, genai_patch, litellm_patch, mistral_patch
 
     litellm_patch.unpatch_litellm()
+    genai_patch.unpatch_genai()
+    mistral_patch.unpatch_mistral()
+    bedrock_patch.unpatch_bedrock()
     langchain_adapter.unpatch_langchain_tools()
     crewai_adapter.unpatch_crewai_tools()
 

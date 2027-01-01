@@ -4,7 +4,7 @@ import sys
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Tuple
 
 from .. import _state
 from ..collector import get_collector
@@ -47,6 +47,7 @@ def record_span(
     error_payload: Optional[dict],
     started_at: datetime,
     duration_ms: float,
+    context: Optional[Tuple[str, Optional[str]]] = None,
 ) -> None:
     try:
         fingerprint = compute_fingerprint(request_payload)
@@ -59,10 +60,14 @@ def record_span(
             if recorded_output is not None:
                 recorded_output = config.redact(recorded_output)
 
+        # Lazy provider streams may be consumed after their invocation scope ends.
+        run_id, parent_id = context if context is not None else (
+            _state.get_run_id(), _state.peek_parent_span_id()
+        )
         span = Span(
             id=str(uuid.uuid4()),
-            run_id=_state.get_run_id(),
-            parent_id=_state.peek_parent_span_id(),
+            run_id=run_id,
+            parent_id=parent_id,
             type="llm",
             name=name,
             input=recorded_input,
