@@ -28,7 +28,7 @@ from ..sandbox import SandboxConfig, SandboxSession, SandboxSpan
 from .exceptions import ReplayDivergence, ReplayedError, ReplayError, SandboxConfigurationError
 from .init_guard import suppress_live_init
 from .reconstruct import reconstruct_response
-from .store import RecordedRun
+from .store import RecordedCall, RecordedRun
 
 
 @dataclass
@@ -103,15 +103,7 @@ def is_active() -> bool:
     return _active
 
 
-def _resolve_or_raise(run: RecordedRun, call_site: str, kwargs: dict) -> Any:
-    if kwargs.get("stream"):
-        raise ReplayError(
-            f"cannot replay a streaming call at '{call_site}': agentreplay only "
-            "records an assembled-output placeholder for streaming requests in "
-            "v1 (CLAUDE.md §3.4); full chunk capture/replay is a Weeks 2-4 item."
-        )
-
-    request_payload = build_request_payload(kwargs)
+def _resolve_call(run: RecordedRun, call_site: str, request_payload: dict) -> RecordedCall:
     call = run.resolve(call_site, request_payload)
     if call is None:
         raise ReplayDivergence(
@@ -123,6 +115,18 @@ def _resolve_or_raise(run: RecordedRun, call_site: str, kwargs: dict) -> Any:
                 run.next_request(call_site) if run.strict else run.last_request(call_site)
             ),
         )
+    return call
+
+
+def _resolve_or_raise(run: RecordedRun, call_site: str, kwargs: dict) -> Any:
+    if kwargs.get("stream"):
+        raise ReplayError(
+            f"cannot replay a streaming call at '{call_site}': agentreplay only "
+            "records an assembled-output placeholder for streaming requests in "
+            "v1 (CLAUDE.md §3.4); full chunk capture/replay is a Weeks 2-4 item."
+        )
+
+    call = _resolve_call(run, call_site, build_request_payload(kwargs))
     if call.error is not None:
         raise ReplayedError(call.error)
     return reconstruct_response(call_site, call.output)
