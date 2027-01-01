@@ -63,6 +63,10 @@ installed in your environment and to check that replay can import your entrypoin
 | You use | Recorded automatically | Add |
 |---|---|---|
 | `anthropic`, `openai` (incl. NVIDIA NIM / any OpenAI-compatible server) | every LLM call | `@agentreplay.tool` on your tool functions |
+| Google GenAI (`google-genai`) | `models.generate_content` / streaming | install `agentreplay[google-genai]` |
+| AWS Bedrock (boto3 / aiobotocore) | runtime `invoke_model`, `converse` / streaming | install `agentreplay[bedrock]` |
+| Mistral (`mistralai`) | `chat.complete` / `chat.stream` | install `agentreplay[mistral]` |
+| Cohere (`cohere`) | `chat` / `chat_stream` | install `agentreplay[cohere]` |
 | `litellm` | `completion` / `acompletion` | `@agentreplay.tool` on tools |
 | LangChain / LangGraph | every `BaseTool` run (tool spans, replay-mockable) | the callback handler below, for node spans |
 | CrewAI | every tool an agent runs; LLM calls via the provider SDK / LiteLLM | nothing. Call `init()` **before** building the Crew |
@@ -71,6 +75,8 @@ installed in your environment and to check that replay can import your entrypoin
 Call `agentreplay.init()` before the first LLM client call. Code that did
 `from litellm import completion` before `init()` keeps the unpatched function.
 Don't both auto-wrap and hand-decorate the same LangChain/CrewAI tool (you'd get two spans).
+See [`docs/provider-capabilities.md`](docs/provider-capabilities.md) for the full
+provider/entry-point matrix (sync, async, streaming, replay).
 
 ### Offline CrewAI example
 
