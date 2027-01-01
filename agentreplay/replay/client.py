@@ -24,9 +24,11 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 from .. import _state
 from ..fingerprint import compute_fingerprint
 from ..patching.common import build_request_payload
+from ..patching import genai_patch
 from ..sandbox import SandboxConfig, SandboxSession, SandboxSpan
 from .exceptions import ReplayDivergence, ReplayedError, ReplayError, SandboxConfigurationError
 from .init_guard import suppress_live_init
+from . import genai as genai_replay
 from .reconstruct import reconstruct_response
 from .store import RecordedCall, RecordedRun
 
@@ -182,6 +184,21 @@ def patch_for_replay(run: RecordedRun) -> None:
         _saved[key] = (cls, method_name, getattr(cls, method_name))
         wrapper = _wrap_async(call_site, run) if is_async else _wrap_sync(call_site, run)
         setattr(cls, method_name, wrapper)
+
+    # Provider-specific request normalization and captured stream reconstruction.
+    try:
+        from google.genai import models as genai_models
+    except ImportError:
+        pass
+    else:
+        for class_name, method_name, call_site, is_async in genai_patch.TARGETS:
+            cls = getattr(genai_models, class_name, None)
+            original = getattr(cls, method_name, None)
+            if not callable(original):
+                continue
+            key = f"google.genai.models.{class_name}.{method_name}"
+            _saved[key] = (cls, method_name, original)
+            setattr(cls, method_name, genai_replay.wrap(call_site, run, is_async, _resolve_call))
 
     for module_path, func_name, call_site, is_async in _MODULE_REPLAY_TARGETS:
         try:

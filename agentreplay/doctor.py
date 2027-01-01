@@ -103,6 +103,7 @@ def run_doctor(
 _FRAMEWORKS = (
     ("Anthropic SDK", "anthropic", "LLM calls (messages.create, sync + async)"),
     ("OpenAI SDK", "openai", "LLM calls (chat.completions, responses); also NVIDIA NIM and other OpenAI-compatible servers"),
+    ("Google GenAI SDK", "google-genai", "generate_content and generate_content_stream (sync + async; 1.x)"),
     ("LiteLLM", "litellm", "LLM calls (completion/acompletion) -- also what CrewAI uses for non-OpenAI/Anthropic models"),
     ("LangChain", "langchain-core", "every BaseTool run as a tool span (add the LangGraph callback handler for node spans)"),
     ("LangGraph", "langgraph", "node/state spans via AgentReplayCallbackHandler (see QUICKSTART)"),
@@ -121,10 +122,14 @@ def detect_frameworks() -> List[Check]:
             version = metadata.version(dist)
         except metadata.PackageNotFoundError:
             continue
-        found.append(Check(label, True, f"{version} -- {covers}"))
+        major = {"google-genai": {"1"}, "mistralai": {"2"}, "boto3": {"1"}, "aiobotocore": {"2", "3"}}.get(dist)
+        if major is not None and version.split(".", 1)[0] not in major:
+            found.append(Check(label, False, f"{version} -- unsupported provider SDK version; use the documented extra"))
+        else:
+            found.append(Check(label, True, f"{version} -- {covers}"))
     if not found:
         found.append(
-            Check("Agent libraries", False, "none of anthropic/openai/litellm/langchain/crewai found in this environment")
+            Check("Agent libraries", False, "none of the supported provider or framework libraries found in this environment")
         )
     return found
 

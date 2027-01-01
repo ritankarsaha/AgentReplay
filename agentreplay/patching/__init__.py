@@ -3,7 +3,9 @@ from __future__ import annotations
 import sys
 
 from .. import _state
-from . import anthropic_patch, litellm_patch, openai_patch, responses_patch
+from . import (
+    anthropic_patch, genai_patch, litellm_patch, openai_patch, responses_patch,
+)
 from ..adapters import crewai as crewai_tools
 from ..adapters import langchain as langchain_tools
 
@@ -44,6 +46,7 @@ def patch_all() -> None:
     openai_patch.patch_openai()
     responses_patch.patch_openai_responses()
     litellm_patch.patch_litellm()
+    genai_patch.patch_genai()
     langchain_tools.patch_langchain_tools()
     crewai_tools.patch_crewai_tools()
 
@@ -53,5 +56,6 @@ def unpatch_all() -> None:
     openai_patch.unpatch_openai()
     responses_patch.unpatch_openai_responses()
     litellm_patch.unpatch_litellm()
+    genai_patch.unpatch_genai()
     langchain_tools.unpatch_langchain_tools()
     crewai_tools.unpatch_crewai_tools()
