@@ -31,9 +31,19 @@ def _unpatch_optional_frameworks() -> None:
     """litellm / LangChain / CrewAI patches are module-level too: undo them between tests."""
     from agentreplay.adapters import crewai as crewai_adapter
     from agentreplay.adapters import langchain as langchain_adapter
-    from agentreplay.patching import litellm_patch
+    from agentreplay.patching import (
+        bedrock_patch,
+        cohere_patch,
+        google_genai_patch,
+        litellm_patch,
+        mistral_patch,
+    )
 
     litellm_patch.unpatch_litellm()
+    google_genai_patch.unpatch_google_genai()
+    bedrock_patch.unpatch_bedrock()
+    mistral_patch.unpatch_mistral()
+    cohere_patch.unpatch_cohere()
     langchain_adapter.unpatch_langchain_tools()
     crewai_adapter.unpatch_crewai_tools()
 
@@ -73,6 +83,12 @@ def _agentreplay_clean_state(monkeypatch):
     anthropic_patch._patched = False
     openai_patch._patched = False
     responses_patch._patched = False
+    from agentreplay.patching import bedrock_patch, cohere_patch, google_genai_patch, mistral_patch
+
+    google_genai_patch._patched = False
+    bedrock_patch._patched = False
+    mistral_patch._patched = False
+    cohere_patch._patched = False
 
     # Save pristine time/random/os.environ.get in case a test enables
     # capture_nondeterminism (chunk "env/time/random capture").
@@ -111,6 +127,10 @@ def _agentreplay_clean_state(monkeypatch):
     anthropic_patch._patched = False
     openai_patch._patched = False
     responses_patch._patched = False
+    google_genai_patch._patched = False
+    bedrock_patch._patched = False
+    mistral_patch._patched = False
+    cohere_patch._patched = False
     _unpatch_optional_frameworks()
 
     for fn in nondeterminism._TIME_FUNCS:

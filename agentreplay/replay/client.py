@@ -23,7 +23,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
 from .. import _state
 from ..fingerprint import compute_fingerprint
-from ..patching.common import build_request_payload
+from ..patching.common import build_call_payload, build_request_payload
 from ..sandbox import SandboxConfig, SandboxSession, SandboxSpan
 from .exceptions import ReplayDivergence, ReplayedError, ReplayError, SandboxConfigurationError
 from .init_guard import suppress_live_init
@@ -95,6 +95,16 @@ _MODULE_REPLAY_TARGETS: Tuple[Tuple[str, str, str, bool], ...] = (
     ("litellm", "acompletion", "litellm.completion", True),
 )
 
+# Provider streaming entry points are recorded as v1 placeholders (issue #30),
+# so replay refuses them just like `stream=True` calls.
+_STREAMING_CALL_SITES = {
+    "google.genai.models.generate_content_stream",
+    "mistralai.chat.stream",
+    "cohere.chat_stream",
+    "bedrock.invoke_model_with_response_stream",
+    "bedrock.converse_stream",
+}
+
 _saved: Dict[str, Tuple[type, str, Any]] = {}
 _active = False
 
@@ -103,15 +113,29 @@ def is_active() -> bool:
     return _active
 
 
-def _resolve_or_raise(run: RecordedRun, call_site: str, kwargs: dict) -> Any:
-    if kwargs.get("stream"):
+def _resolve_or_raise(
+    run: RecordedRun,
+    call_site: str,
+    kwargs: Optional[dict] = None,
+    *,
+    args: tuple = (),
+    positional_names: tuple = (),
+    streaming: bool = False,
+    request_payload: Optional[dict] = None,
+) -> Any:
+    kwargs = kwargs or {}
+    if kwargs.get("stream") or streaming or call_site in _STREAMING_CALL_SITES:
         raise ReplayError(
             f"cannot replay a streaming call at '{call_site}': agentreplay only "
             "records an assembled-output placeholder for streaming requests in "
             "v1 (CLAUDE.md §3.4); full chunk capture/replay is a Weeks 2-4 item."
         )
 
-    request_payload = build_request_payload(kwargs)
+    if request_payload is None:
+        if args or positional_names:
+            request_payload = build_call_payload(args, kwargs, positional_names)
+        else:
+            request_payload = build_request_payload(kwargs)
     call = run.resolve(call_site, request_payload)
     if call is None:
         raise ReplayDivergence(
@@ -128,16 +152,34 @@ def _resolve_or_raise(run: RecordedRun, call_site: str, kwargs: dict) -> Any:
     return reconstruct_response(call_site, call.output)
 
 
-def _wrap_sync(call_site: str, run: RecordedRun) -> Any:
+def _wrap_sync(call_site: str, run: RecordedRun, target: Any = None) -> Any:
     def patched(self: Any, *args: Any, **kwargs: Any) -> Any:
-        return _resolve_or_raise(run, call_site, kwargs)
+        if target is None:
+            return _resolve_or_raise(run, call_site, kwargs)
+        payload = target.build_request(args, kwargs)
+        return _resolve_or_raise(
+            run,
+            call_site,
+            kwargs,
+            streaming=target.streaming,
+            request_payload=payload,
+        )
 
     return patched
 
 
-def _wrap_async(call_site: str, run: RecordedRun) -> Any:
+def _wrap_async(call_site: str, run: RecordedRun, target: Any = None) -> Any:
     async def patched(self: Any, *args: Any, **kwargs: Any) -> Any:
-        return _resolve_or_raise(run, call_site, kwargs)
+        if target is None:
+            return _resolve_or_raise(run, call_site, kwargs)
+        payload = target.build_request(args, kwargs)
+        return _resolve_or_raise(
+            run,
+            call_site,
+            kwargs,
+            streaming=target.streaming,
+            request_payload=payload,
+        )
 
     return patched
 
@@ -152,6 +194,125 @@ def _unbound(method_style: Any) -> Any:
         return method_style(None, *args, **kwargs)
 
     return func
+
+
+def _patch_provider_targets_for_replay(run: RecordedRun) -> None:
+    from ..patching import cohere_patch, google_genai_patch, mistral_patch
+    from ..patching.providers import resolve_target_classes
+
+    for provider_module in (google_genai_patch, mistral_patch, cohere_patch):
+        for target in provider_module.REPLAY_TARGETS:
+            for cls, original in resolve_target_classes(target):
+                key = f"{cls.__module__}.{cls.__qualname__}.{target.method_name}"
+                if key in _saved:
+                    continue
+                _saved[key] = (cls, target.method_name, original)
+                wrapper = (
+                    _wrap_async(target.call_site, run, target)
+                    if target.is_async
+                    else _wrap_sync(target.call_site, run, target)
+                )
+                setattr(cls, target.method_name, wrapper)
+
+
+def _bedrock_replay_sync(run: RecordedRun, bedrock_patch: Any, original: Any) -> Any:
+    def patched(self: Any, operation_name: Any, api_params: Any, *args: Any, **kwargs: Any) -> Any:
+        resolved = bedrock_patch.resolve_operation(self, operation_name)
+        if resolved is None:
+            return original(self, operation_name, api_params, *args, **kwargs)
+        call_site, streaming = resolved
+        payload = bedrock_patch.normalize_request(api_params)
+        return _resolve_or_raise(run, call_site, streaming=streaming, request_payload=payload)
+
+    return patched
+
+
+def _bedrock_replay_async(run: RecordedRun, bedrock_patch: Any, original: Any) -> Any:
+    async def patched(self: Any, operation_name: Any, api_params: Any, *args: Any, **kwargs: Any) -> Any:
+        resolved = bedrock_patch.resolve_operation(self, operation_name)
+        if resolved is None:
+            return await original(self, operation_name, api_params, *args, **kwargs)
+        call_site, streaming = resolved
+        payload = bedrock_patch.normalize_request(api_params)
+        return _resolve_or_raise(run, call_site, streaming=streaming, request_payload=payload)
+
+    return patched
+
+
+def _wrap_bedrock_client_for_replay(client: Any, run: RecordedRun, bedrock_patch: Any) -> None:
+    for method_name, (call_site, streaming) in bedrock_patch.METHOD_OPERATIONS.items():
+        original = getattr(client, method_name, None)
+        if original is None or not callable(original):
+            continue
+
+        def patched(
+            *args: Any,
+            _orig: Any = original,
+            _call_site: str = call_site,
+            _streaming: bool = streaming,
+            **kwargs: Any,
+        ) -> Any:
+            payload = bedrock_patch.normalize_method_request(args, kwargs)
+            return _resolve_or_raise(
+                run, _call_site, streaming=_streaming, request_payload=payload
+            )
+
+        key = f"{id(client)}.{method_name}"
+        if key in _saved:
+            continue
+        _saved[key] = (client, method_name, original)
+        try:
+            setattr(client, method_name, patched)
+        except Exception:
+            _saved.pop(key, None)
+
+
+def _patch_bedrock_dispatch_for_replay(run: RecordedRun) -> None:
+    from ..patching import bedrock_patch
+
+    patched_any = False
+    for module_path, class_name, is_async in bedrock_patch.REPLAY_DISPATCH_TARGETS:
+        try:
+            module = importlib.import_module(module_path)
+        except ImportError:
+            continue
+        cls = getattr(module, class_name, None)
+        original = getattr(cls, "_make_api_call", None) if cls is not None else None
+        if original is None or not callable(original):
+            continue
+        key = f"{module_path}.{class_name}._make_api_call"
+        if key in _saved:
+            continue
+        _saved[key] = (cls, "_make_api_call", original)
+        wrapper = (
+            _bedrock_replay_async(run, bedrock_patch, original)
+            if is_async
+            else _bedrock_replay_sync(run, bedrock_patch, original)
+        )
+        setattr(cls, "_make_api_call", wrapper)
+        patched_any = True
+
+    if patched_any:
+        return
+    # Fallback matching the recording patch for fake/older boto3-style clients.
+    try:
+        boto3 = importlib.import_module("boto3")
+    except ImportError:
+        return
+    original_client = getattr(boto3, "client", None)
+    if original_client is None or not callable(original_client):
+        return
+    key = "boto3.client"
+    if key in _saved:
+        return
+    _saved[key] = (boto3, "client", original_client)
+
+    def patched_client(*args: Any, **kwargs: Any) -> Any:
+        client = original_client(*args, **kwargs)
+        _wrap_bedrock_client_for_replay(client, run, bedrock_patch)
+        return client
+
+    boto3.client = patched_client
 
 
 def patch_for_replay(run: RecordedRun) -> None:
@@ -190,6 +351,9 @@ def patch_for_replay(run: RecordedRun) -> None:
         _saved[key] = (module, func_name, getattr(module, func_name))
         inner = _wrap_async(call_site, run) if is_async else _wrap_sync(call_site, run)
         setattr(module, func_name, _unbound(inner))
+
+    _patch_provider_targets_for_replay(run)
+    _patch_bedrock_dispatch_for_replay(run)
     _active = True
 
 

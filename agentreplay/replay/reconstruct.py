@@ -37,11 +37,32 @@ def _litellm_response(output: dict) -> Any:
     return ModelResponse(**output)
 
 
+def _google_genai_response(output: dict) -> Any:
+    from google.genai.types import GenerateContentResponse
+
+    return GenerateContentResponse.model_validate(output)
+
+
+def _mistral_response(output: dict) -> Any:
+    from mistralai.models import ChatCompletionResponse
+
+    return ChatCompletionResponse.model_validate(output)
+
+
+def _cohere_response(output: dict) -> Any:
+    from cohere.types import ChatResponse
+
+    return ChatResponse.model_validate(output)
+
+
 _RECONSTRUCTORS: Dict[str, Callable[[dict], Any]] = {
     "anthropic.messages.create": _anthropic_message,
     "openai.chat.completions.create": _openai_chat_completion,
     "openai.responses.create": _openai_response,
     "litellm.completion": _litellm_response,
+    "google.genai.models.generate_content": _google_genai_response,
+    "mistralai.chat.complete": _mistral_response,
+    "cohere.chat": _cohere_response,
 }
 
 
