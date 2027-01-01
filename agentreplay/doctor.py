@@ -105,6 +105,8 @@ _FRAMEWORKS = (
     ("OpenAI SDK", "openai", "LLM calls (chat.completions, responses); also NVIDIA NIM and other OpenAI-compatible servers"),
     ("Google GenAI SDK", "google-genai", "generate_content and generate_content_stream (sync + async; 1.x)"),
     ("Mistral SDK", "mistralai", "chat complete/stream (sync + async; 2.x, Python 3.10+)"),
+    ("AWS Bedrock (boto3)", "boto3", "Bedrock Runtime Converse, ConverseStream and InvokeModelWithResponseStream"),
+    ("AWS Bedrock (aiobotocore)", "aiobotocore", "async Bedrock Runtime Converse, ConverseStream and InvokeModelWithResponseStream"),
     ("LiteLLM", "litellm", "LLM calls (completion/acompletion) -- also what CrewAI uses for non-OpenAI/Anthropic models"),
     ("LangChain", "langchain-core", "every BaseTool run as a tool span (add the LangGraph callback handler for node spans)"),
     ("LangGraph", "langgraph", "node/state spans via AgentReplayCallbackHandler (see QUICKSTART)"),

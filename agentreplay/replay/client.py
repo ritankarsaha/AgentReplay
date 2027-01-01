@@ -28,7 +28,7 @@ from ..patching import genai_patch
 from ..sandbox import SandboxConfig, SandboxSession, SandboxSpan
 from .exceptions import ReplayDivergence, ReplayedError, ReplayError, SandboxConfigurationError
 from .init_guard import suppress_live_init
-from . import genai as genai_replay, mistral as mistral_replay
+from . import bedrock as bedrock_replay, genai as genai_replay, mistral as mistral_replay
 from .reconstruct import reconstruct_response
 from .store import RecordedCall, RecordedRun
 
@@ -225,6 +225,7 @@ def patch_for_replay(run: RecordedRun) -> None:
         _saved[key] = (module, func_name, getattr(module, func_name))
         inner = _wrap_async(call_site, run) if is_async else _wrap_sync(call_site, run)
         setattr(module, func_name, _unbound(inner))
+    bedrock_replay.install_replay(run, _resolve_call, _saved)
     _active = True
 
 
