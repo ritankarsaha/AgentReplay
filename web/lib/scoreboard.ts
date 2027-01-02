@@ -12,11 +12,19 @@ export interface ScoreboardRow {
   costUsd: number | null;
 }
 
+function taskClassOfOutput(output: unknown): string {
+  if (output && typeof output === "object" && "task_class" in output) {
+    const taskClass = output.task_class;
+    if (typeof taskClass === "string") return taskClass;
+  }
+  return "flight_selection";
+}
+
 /** Mirrors controlplane/learn/scoreboard.py: errors are counted, never hidden. */
 export function aggregate(runs: ModelRunOut[]): ScoreboardRow[] {
   const buckets = new Map<string, ModelRunOut[]>();
   for (const run of runs) {
-    const key = `${run.output?.task_class ?? "flight_selection"}\u0000${run.model}`;
+    const key = `${taskClassOfOutput(run.output)}\u0000${run.model}`;
     buckets.set(key, [...(buckets.get(key) ?? []), run]);
   }
   return [...buckets.entries()]

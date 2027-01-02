@@ -263,7 +263,7 @@ export interface ModelRunOut {
   source_run_id: string;
   span_id: string;
   model: string;
-  output: { task_class?: string; flight?: string | null; reason?: string; error?: string } | null;
+  output: unknown;
   verdict: string | null;
   cost_usd: number | null;
   created_at: string | null;
@@ -387,9 +387,9 @@ export async function getCaseResults(scope: ViewerScope, caseId: string) {
 export const getGeneratedTest = (scope: ViewerScope, caseId: string) =>
   ingestFetch<GeneratedTest>(`/v1/regression-cases/${enc(caseId)}/generated-test`, scope);
 
-export const getModelRuns = (scope: ViewerScope) =>
+export const getModelRuns = (scope: ViewerScope, sourceRunId?: string) =>
   paginateAll((cursor) => {
-    const q = buildPaginationQuery({ limit: 200, cursor });
+    const q = buildPaginationQuery({ limit: sourceRunId ? 2000 : 200, cursor, source_run_id: sourceRunId });
     return ingestFetch<PaginatedOut<ModelRunOut>>(`/v1/model-runs?${q}`, scope);
   });
 
