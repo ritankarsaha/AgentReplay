@@ -1,0 +1,97 @@
+{
+  "title": "AgentReplay Ingest — Golden Signals",
+  "uid": "agentreplay-ingest-golden-signals",
+  "schemaVersion": 39,
+  "version": 1,
+  "tags": ["agentreplay", "ingest", "observability"],
+  "timezone": "utc",
+  "refresh": "30s",
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "title": "HTTP Request Rate (req/s)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "expr": "sum by (route, method) (rate(agentreplay_http_requests_total[5m]))",
+          "legendFormat": "{{method}} {{route}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "HTTP Error Rate (4xx / 5xx)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "expr": "sum by (status) (rate(agentreplay_http_requests_total{status=~\"4..|5..\"}[5m]))",
+          "legendFormat": "HTTP {{status}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "POST /v1/spans Latency (p50 / p95 / p99)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(agentreplay_http_request_duration_seconds_bucket{route=\"/v1/spans\"}[5m])))",
+          "legendFormat": "p50"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(agentreplay_http_request_duration_seconds_bucket{route=\"/v1/spans\"}[5m])))",
+          "legendFormat": "p95"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(agentreplay_http_request_duration_seconds_bucket{route=\"/v1/spans\"}[5m])))",
+          "legendFormat": "p99"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Span Throughput vs Drops (spans/s)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        {
+          "expr": "sum(rate(agentreplay_spans_ingested_total[5m]))",
+          "legendFormat": "ingested"
+        },
+        {
+          "expr": "sum by (reason) (rate(agentreplay_spans_dropped_total[5m]))",
+          "legendFormat": "dropped ({{reason}})"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Celery Queue Depth",
+      "type": "stat",
+      "gridPos": { "h": 6, "w": 12, "x": 0, "y": 16 },
+      "targets": [
+        {
+          "expr": "max(agentreplay_celery_queue_depth{queue=\"celery\"})",
+          "legendFormat": "celery"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Celery Task Outcomes (events/s)",
+      "type": "timeseries",
+      "gridPos": { "h": 6, "w": 12, "x": 12, "y": 16 },
+      "targets": [
+        {
+          "expr": "sum by (task, outcome) (rate(agentreplay_celery_tasks_total[5m]))",
+          "legendFormat": "{{task}} ({{outcome}})"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+groups:
+  - name: agentreplay_ingest_golden_signals
+    rules:
+      - alert: IngestHighErrorRate
+        expr: |
+          (
+            sum(rate(agentreplay_http_requests_total{status=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(agentreplay_http_requests_total[5m])), 1e-9)
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+          service: agentreplay-ingest
+        annotations:
+          summary: "Ingest API 5xx error rate exceeds 5%"
+          description: "More than 5% of ingest HTTP requests returned 5xx over the last 5 minutes."
+
+      - alert: IngestHighLatencyP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(agentreplay_http_request_duration_seconds_bucket{route="/v1/spans"}[5m]))
+          ) > 1.0
+        for: 5m
+        labels:
+          severity: warning
+          service: agentreplay-ingest
+        annotations:
+          summary: "POST /v1/spans p95 latency above 1s"
+          description: "The 95th percentile ingest latency for POST /v1/spans has exceeded 1 second for 5 minutes."
+
+      - alert: IngestSpansDroppedSpike
+        expr: sum(rate(agentreplay_spans_dropped_total[5m])) > 10
+        for: 5m
+        labels:
+          severity: warning
+          service: agentreplay-ingest
+        annotations:
+          summary: "High rate of dropped spans"
+          description: "Over 10 spans/sec are being rejected before persistence (rate limit, oversized batch, or mismatch)."
+
+      - alert: IngestNotReady
+        expr: sum(rate(agentreplay_http_requests_total{route="/readyz",status="503"}[5m])) > 0
+        for: 2m
+        labels:
+          severity: critical
+          service: agentreplay-ingest
+        annotations:
+          summary: "Ingest readiness probe failing"
+          description: "GET /readyz is returning HTTP 503; check database and Redis broker health."
+
+      - alert: IngestCeleryQueueBacklog
+        expr: max(agentreplay_celery_queue_depth{queue="celery"}) > 500
+        for: 10m
+        labels:
+          severity: warning
+          service: agentreplay-ingest
+        annotations:
+          summary: "Celery classification queue backlog growing"
+          description: "The default Celery queue has held more than 500 pending tasks for 10 minutes."
+
+      - alert: IngestCeleryTaskFailures
+        expr: sum(rate(agentreplay_celery_tasks_total{outcome=~"failed|enqueue_error"}[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+          service: agentreplay-ingest
+        annotations:
+          summary: "Celery classification tasks failing"
+          description: "Classification tasks are failing or failing to enqueue at more than 0.1/sec."
